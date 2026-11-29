@@ -1,0 +1,534 @@
+'use strict';
+
+const CFG = window.APP_CONFIG;
+const PARAMS = new URLSearchParams(location.search);
+const LOCAL = PARAMS.has('local'); // 開発用：ログインせず、serve.py 経由で同期フォルダを読む
+const SCOPES = ['Files.Read.All'];
+const FACE_LONG = 2000; // 保存する画像の長辺(px)
+const THUMB_LONG = 640;
+const EXTS = ['pdf', 'jpg', 'jpeg', 'png'];
+const $ = (id) => document.getElementById(id);
+
+// ---------- 端末内の保存（IndexedDB） ----------
+const store = (() => {
+  let dbp;
+  const open = () => dbp || (dbp = new Promise((resolve, reject) => {
+    const req = indexedDB.open('shikaku', 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('items', { keyPath: 'id' });
+      req.result.createObjectStore('faces');
+      req.result.createObjectStore('meta');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+  const run = async (name, mode, fn) => {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(name, mode);
+      const req = fn(tx.objectStore(name));
+      tx.oncomplete = () => resolve(req && req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  };
+  return {
+    get: (name, key) => run(name, 'readonly', (s) => s.get(key)),
+    all: (name) => run(name, 'readonly', (s) => s.getAll()),
+    put: (name, value, key) => run(name, 'readwrite', (s) => (key === undefined ? s.put(value) : s.put(value, key))),
+    del: (name, key) => run(name, 'readwrite', (s) => s.delete(key)),
+    clear: (name) => run(name, 'readwrite', (s) => s.clear()),
+  };
+})();
+
+async function clearSaved() {
+  await Promise.all([store.clear('items'), store.clear('faces'), store.clear('meta')]);
+}
+
+// ---------- 取得元：Microsoft Graph ----------
+class NeedLogin extends Error {}
+class NoFolder extends Error {}
+
+const graph = {
+  msal: null,
+  account: null,
+
+  async init() {
+    if (!CFG.clientId) return false;
+    this.msal = new msal.PublicClientApplication({
+      auth: {
+        clientId: CFG.clientId,
+        authority: `https://login.microsoftonline.com/${CFG.tenantId}`,
+        redirectUri: location.origin + location.pathname.replace(/index\.html$/, ''),
+      },
+      cache: { cacheLocation: 'localStorage' },
+    });
+    await this.msal.initialize();
+    const result = await this.msal.handleRedirectPromise().catch(() => null);
+    this.account = (result && result.account) || this.msal.getAllAccounts()[0] || null;
+    return true;
+  },
+
+  login() {
+    return this.msal.loginRedirect({ scopes: SCOPES, prompt: 'select_account' });
+  },
+
+  async logout() {
+    if (!this.msal || !this.account) return;
+    // 端末側の記録だけ消す（会社アカウント自体のサインアウト画面には飛ばさない）
+    await this.msal.clearCache({ account: this.account }).catch(() => {});
+    this.account = null;
+  },
+
+  async token() {
+    if (!this.account) throw new NeedLogin();
+    try {
+      const r = await this.msal.acquireTokenSilent({ scopes: SCOPES, account: this.account });
+      return r.accessToken;
+    } catch (e) {
+      if (e instanceof msal.InteractionRequiredAuthError) throw new NeedLogin();
+      throw e;
+    }
+  },
+
+  async get(path) {
+    const res = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
+      headers: { Authorization: `Bearer ${await this.token()}` },
+    });
+    if (res.status === 404) return null;
+    if (res.status === 401) throw new NeedLogin();
+    if (!res.ok) throw new Error(`Graph ${res.status}`);
+    return res.json();
+  },
+
+  person() {
+    if (!this.account) throw new NeedLogin();
+    const mail = (this.account.username || '').toLowerCase();
+    const mapped = Object.entries(CFG.nameMap || {}).find(([k]) => k.toLowerCase() === mail);
+    return mapped ? mapped[1] : (this.account.name || '').replace(/[\s　]/g, '');
+  },
+
+  async list(person) {
+    const b64 = btoa(unescape(encodeURIComponent(CFG.folderUrl)))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    if (!base) throw new Error('資格証フォルダが開けません');
+    const root = `/drives/${base.parentReference.driveId}/items/${base.id}`;
+    const seg = encodeURIComponent;
+    if (!(await this.get(`${root}:/${seg(person)}?$select=id`))) throw new NoFolder(person);
+    const out = [];
+    for (const [si, sec] of CFG.sections.entries()) {
+      let url = `${root}:/${seg(person)}/${seg(sec.folder)}:/children?$top=200`;
+      while (url) {
+        const page = await this.get(url);
+        if (!page) break;
+        for (const it of page.value) {
+          if (!it.file) continue;
+          out.push({
+            id: it.id, name: it.name, eTag: it.eTag, section: si,
+            data: async () => (await fetch(it['@microsoft.graph.downloadUrl'])).arrayBuffer(),
+          });
+        }
+        url = page['@odata.nextLink'] ? page['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '') : null;
+      }
+    }
+    return out;
+  },
+};
+
+// ---------- 取得元：開発用のローカルフォルダ ----------
+const local = {
+  async person() {
+    return (await (await fetch('_local/person')).json()).name;
+  },
+  async list(person) {
+    const out = [];
+    for (const [si, sec] of CFG.sections.entries()) {
+      const q = `person=${encodeURIComponent(person)}&sub=${encodeURIComponent(sec.folder)}`;
+      const files = await (await fetch(`_local/list?${q}`)).json();
+      for (const f of files) {
+        out.push({
+          id: `${sec.folder}/${f.name}`, name: f.name, eTag: `${f.mtime}-${f.size}`, section: si,
+          data: async () => (await fetch(`_local/file?${q}&name=${encodeURIComponent(f.name)}`)).arrayBuffer(),
+        });
+      }
+    }
+    return out;
+  },
+};
+
+// ---------- PDF・画像 → 端末に保存する画像 ----------
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+
+const toBlob = (canvas) => new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+
+function scaled(source, w, h, long) {
+  const k = Math.min(1, long / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(source, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function renderFaces(buf, ext) {
+  const canvases = [];
+  if (ext === 'pdf') {
+    const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      const v1 = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(6, FACE_LONG / Math.max(v1.width, v1.height)) });
+      const c = document.createElement('canvas');
+      c.width = Math.round(viewport.width);
+      c.height = Math.round(viewport.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      canvases.push(c);
+    }
+    doc.destroy();
+  } else {
+    const bmp = await createImageBitmap(new Blob([buf]));
+    canvases.push(scaled(bmp, bmp.width, bmp.height, FACE_LONG));
+  }
+  const faces = [];
+  for (const c of canvases) faces.push(await toBlob(c));
+  const first = canvases[0];
+  const thumb = await toBlob(scaled(first, first.width, first.height, THUMB_LONG));
+  return { faces, thumb };
+}
+
+// ---------- 同期 ----------
+function titleOf(name) {
+  const base = name.replace(/\.[^.]+$/, '');
+  const i = base.lastIndexOf('　');
+  return i > 0 ? base.slice(0, i) : base;
+}
+
+function wanted(item) {
+  const ext = item.name.split('.').pop().toLowerCase();
+  if (!EXTS.includes(ext)) return false;
+  const only = CFG.sections[item.section].only;
+  return !only || only.some((w) => item.name.includes(w));
+}
+
+let syncing = false;
+async function sync(source) {
+  if (syncing) return;
+  syncing = true;
+  try {
+    setStatus('更新を確認中…');
+    const person = await source.person();
+    if ((await store.get('meta', 'person')) !== person) await clearSaved();
+    await store.put('meta', person, 'person');
+    $('person').textContent = person;
+
+    const remote = (await source.list(person)).filter(wanted);
+    const saved = new Map((await store.all('items')).map((i) => [i.id, i]));
+    const todo = remote.filter((r) => !saved.has(r.id) || saved.get(r.id).eTag !== r.eTag);
+    let done = 0;
+    for (const r of todo) {
+      setStatus(`取り込み中 ${++done}/${todo.length}`);
+      const ext = r.name.split('.').pop().toLowerCase();
+      const { faces, thumb } = await renderFaces(await r.data(), ext);
+      await removeFaces(saved.get(r.id));
+      for (const [i, blob] of faces.entries()) await store.put('faces', blob, `${r.id}#${i}`);
+      await store.put('faces', thumb, `${r.id}#t`);
+      await store.put('items', { id: r.id, name: r.name, title: titleOf(r.name), section: r.section, eTag: r.eTag, pages: faces.length });
+      await renderList();
+    }
+    const alive = new Set(remote.map((r) => r.id));
+    for (const old of saved.values()) {
+      if (alive.has(old.id)) continue;
+      await removeFaces(old);
+      await store.del('items', old.id);
+    }
+    await store.put('meta', Date.now(), 'syncedAt');
+    await renderList();
+    setStatus(`最新（${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} 確認）`);
+    showNotice(null);
+  } finally {
+    syncing = false;
+  }
+}
+
+async function removeFaces(item) {
+  if (!item) return;
+  for (let i = 0; i < item.pages; i++) await store.del('faces', `${item.id}#${i}`);
+  await store.del('faces', `${item.id}#t`);
+}
+
+// ---------- 一覧 ----------
+let items = [];
+let thumbUrls = [];
+
+async function renderList() {
+  items = (await store.all('items')).sort((a, b) => a.section - b.section || a.title.localeCompare(b.title, 'ja'));
+  thumbUrls.forEach((u) => URL.revokeObjectURL(u));
+  thumbUrls = [];
+  const list = $('list');
+  list.textContent = '';
+  for (const [si, sec] of CFG.sections.entries()) {
+    const group = items.filter((i) => i.section === si);
+    if (!group.length) continue;
+    const h = document.createElement('h2');
+    h.className = 'section-title';
+    h.innerHTML = `${sec.label}<small>${group.length}件</small>`;
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    for (const item of group) {
+      const blob = await store.get('faces', `${item.id}#t`);
+      const url = blob ? URL.createObjectURL(blob) : '';
+      thumbUrls.push(url);
+      const card = document.createElement('button');
+      card.className = 'card';
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      thumb.append(img);
+      const title = document.createElement('div');
+      title.className = 'card-title';
+      title.textContent = item.title;
+      if (item.pages > 1) {
+        const s = document.createElement('small');
+        s.textContent = item.pages === 2 ? '表・裏' : `${item.pages}ページ`;
+        title.append(s);
+      }
+      card.append(thumb, title);
+      card.addEventListener('click', () => openViewer(item));
+      grid.append(card);
+    }
+    list.append(h, grid);
+  }
+  $('welcome').hidden = items.length > 0 || $('welcome').dataset.force !== '1';
+  return items.length;
+}
+
+function setStatus(text) { $('status').textContent = text; }
+
+function showNotice(text, buttonLabel, onClick) {
+  const n = $('notice');
+  n.hidden = !text;
+  n.textContent = text || '';
+  if (text && buttonLabel) {
+    const b = document.createElement('button');
+    b.textContent = buttonLabel;
+    b.addEventListener('click', onClick);
+    n.append(document.createElement('br'), b);
+  }
+}
+
+function showWelcome(text, canLogin) {
+  if (items.length) { // 保存済みがあるときは一覧を隠さず、上に知らせだけ出す
+    showNotice(text, canLogin ? 'ログイン' : null, () => graph.login());
+    return;
+  }
+  $('welcome').dataset.force = '1';
+  $('welcome').hidden = false;
+  $('welcomeText').textContent = text;
+  $('welcomeLogin').hidden = !canLogin;
+}
+
+// ---------- 全画面表示（ピンチ拡大・めくり） ----------
+const view = { item: null, page: 0, url: null, scale: 1, tx: 0, ty: 0 };
+const pointers = new Map();
+let gesture = null;
+let lastTap = 0;
+
+async function openViewer(item) {
+  view.item = item;
+  $('viewerTitle').textContent = item.title;
+  $('viewer').hidden = false;
+  history.pushState({ viewer: true }, '');
+  await showFace(0);
+}
+
+function closeViewer(fromPop) {
+  if ($('viewer').hidden) return;
+  $('viewer').hidden = true;
+  if (view.url) URL.revokeObjectURL(view.url);
+  view.url = null;
+  $('face').removeAttribute('src');
+  if (!fromPop) history.back();
+}
+
+async function showFace(page) {
+  const item = view.item;
+  view.page = (page + item.pages) % item.pages;
+  const blob = await store.get('faces', `${item.id}#${view.page}`);
+  if (view.url) URL.revokeObjectURL(view.url);
+  view.url = URL.createObjectURL(blob);
+  $('face').src = view.url;
+  setTransform(1, 0, 0);
+  const nav = $('faceNav');
+  nav.textContent = '';
+  if (item.pages < 2) return;
+  for (let i = 0; i < item.pages; i++) {
+    const b = document.createElement('button');
+    b.textContent = item.pages === 2 ? ['表', '裏'][i] : `${i + 1}`;
+    b.setAttribute('aria-current', String(i === view.page));
+    b.addEventListener('click', () => showFace(i));
+    nav.append(b);
+  }
+}
+
+function setTransform(scale, tx, ty) {
+  const stage = $('stage').getBoundingClientRect();
+  const img = $('face');
+  const maxX = Math.max(0, (img.offsetWidth * scale - stage.width) / 2);
+  const maxY = Math.max(0, (img.offsetHeight * scale - stage.height) / 2);
+  view.scale = scale;
+  view.tx = Math.max(-maxX, Math.min(maxX, tx));
+  view.ty = Math.max(-maxY, Math.min(maxY, ty));
+  img.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${scale})`;
+}
+
+// 画面上の点 p を中心に倍率を変える（p は stage 中心からの座標）
+function zoomAt(px, py, scale) {
+  scale = Math.max(1, Math.min(8, scale));
+  const qx = (px - view.tx) / view.scale;
+  const qy = (py - view.ty) / view.scale;
+  setTransform(scale, px - qx * scale, py - qy * scale);
+}
+
+function stagePoint(e) {
+  const r = $('stage').getBoundingClientRect();
+  return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 };
+}
+
+function initViewer() {
+  const stage = $('stage');
+  stage.addEventListener('pointerdown', (e) => {
+    stage.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, stagePoint(e));
+    const pts = [...pointers.values()];
+    if (pts.length === 1) {
+      gesture = { type: 'one', start: pts[0], tx: view.tx, ty: view.ty, moved: false, time: Date.now() };
+    } else if (pts.length === 2) {
+      gesture = { type: 'pinch', dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), scale: view.scale };
+    }
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId) || !gesture) return;
+    pointers.set(e.pointerId, stagePoint(e));
+    const pts = [...pointers.values()];
+    if (gesture.type === 'pinch' && pts.length >= 2) {
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      zoomAt((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2, gesture.scale * dist / gesture.dist);
+    } else if (gesture.type === 'one') {
+      const dx = pts[0].x - gesture.start.x;
+      const dy = pts[0].y - gesture.start.y;
+      if (Math.hypot(dx, dy) > 8) gesture.moved = true;
+      if (view.scale > 1) setTransform(view.scale, gesture.tx + dx, gesture.ty + dy);
+      gesture.dx = dx;
+      gesture.dy = dy;
+    }
+  });
+  const end = (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const p = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+    const g = gesture;
+    if (pointers.size > 0) { gesture = null; return; }
+    gesture = null;
+    if (!g || g.type !== 'one') return;
+    if (!g.moved) {
+      const now = Date.now();
+      if (now - lastTap < 320) { zoomAt(p.x, p.y, view.scale > 1 ? 1 : 3); lastTap = 0; } else lastTap = now;
+      return;
+    }
+    if (view.scale > 1) return;
+    const dx = g.dx || 0;
+    const dy = g.dy || 0;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && view.item.pages > 1) showFace(view.page + (dx < 0 ? 1 : -1));
+    else if (dy > 110 && Math.abs(dy) > Math.abs(dx) * 1.5) closeViewer();
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = stagePoint(e);
+    zoomAt(p.x, p.y, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2));
+  }, { passive: false });
+  $('viewerClose').addEventListener('click', () => closeViewer());
+  window.addEventListener('popstate', () => closeViewer(true));
+  window.addEventListener('keydown', (e) => {
+    if ($('viewer').hidden) return;
+    if (e.key === 'Escape') closeViewer();
+    if (e.key === 'ArrowRight') showFace(view.page + 1);
+    if (e.key === 'ArrowLeft') showFace(view.page - 1);
+  });
+  window.addEventListener('resize', () => { if (!$('viewer').hidden) setTransform(1, 0, 0); });
+}
+
+// ---------- 起動 ----------
+async function refresh() {
+  const hasSaved = items.length > 0;
+  if (!navigator.onLine) {
+    setStatus(hasSaved ? 'オフライン（保存済みを表示）' : 'オフライン');
+    if (!hasSaved) showWelcome('電波のあるところで一度開くと、資格証が保存されます。', false);
+    return;
+  }
+  try {
+    await sync(LOCAL ? local : graph);
+    if (!items.length) showWelcome('表示できる資格証がまだありません。', false);
+  } catch (e) {
+    if (e instanceof NeedLogin) {
+      setStatus(hasSaved ? '保存済みを表示中' : '');
+      if (hasSaved) showNotice('ログインが切れています。保存済みの資格証はこのまま見られます。', 'ログインして更新', () => graph.login());
+      else showWelcome('会社のアカウントでログインすると、自分の資格証が表示されます。', true);
+    } else if (e instanceof NoFolder) {
+      setStatus('');
+      showWelcome(`「${e.message}」のフォルダが資格証の置き場に見つかりません。\n事務に知らせてください。`, false);
+    } else {
+      console.error(e);
+      setStatus(hasSaved ? '更新できませんでした（保存済みを表示）' : '読み込めませんでした');
+      if (!hasSaved) showWelcome(`読み込めませんでした。\n${e.message}`, false);
+    }
+  }
+}
+
+async function main() {
+  initViewer();
+  $('menuBtn').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#menu') && e.target.id !== 'menuBtn') $('menu').hidden = true;
+  });
+  $('reloadBtn').addEventListener('click', () => { $('menu').hidden = true; refresh(); });
+  $('welcomeLogin').addEventListener('click', () => graph.login());
+  $('loginBtn').addEventListener('click', () => graph.login());
+  $('logoutBtn').addEventListener('click', async () => {
+    if (!confirm('ログアウトして、この端末に保存した資格証を消します。よろしいですか？')) return;
+    await graph.logout();
+    await clearSaved();
+    location.reload();
+  });
+
+  const savedPerson = await store.get('meta', 'person');
+  if (savedPerson) $('person').textContent = savedPerson;
+  await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
+
+  if (!LOCAL) {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    const ready = await graph.init().catch((e) => { console.error(e); return true; });
+    if (!ready) {
+      showWelcome('設定がまだ終わっていません（config.js の clientId が空です）。', false);
+      return;
+    }
+    $('loginBtn').hidden = !!graph.account;
+  }
+  await refresh();
+  window.addEventListener('online', refresh);
+
+  const m = location.hash.match(/^#v=(\d+)$/); // 確認用：#v=番号 でそのカードを開く
+  if (m && items[+m[1]]) openViewer(items[+m[1]]);
+}
+
+main();
