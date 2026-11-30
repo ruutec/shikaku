@@ -66,6 +66,8 @@ button { font: inherit; color: inherit; }
 }
 .menu button:last-child { border-bottom: 0; }
 .menu .danger { color: var(--danger); }
+.people { max-height: 70vh; overflow-y: auto; }
+.notice[hidden] { display: none; }
 
 .notice {
   margin: 12px 16px 0; padding: 12px 14px; border-radius: 12px;

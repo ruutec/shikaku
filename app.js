@@ -103,6 +103,8 @@ const graph = {
 
   person() {
     if (!this.account) throw new NeedLogin();
+    const as = sessionStorage.getItem('previewAs'); // 確認用（下の「ほかの人の画面を見る」）
+    if (as) return as;
     const mail = (this.account.username || '').toLowerCase();
     const mapped = Object.entries(CFG.nameMap || {}).find(([k]) => k.toLowerCase() === mail);
     return mapped ? mapped[1] : (this.account.name || '').replace(/[\s　]/g, '');
@@ -143,6 +145,7 @@ const graph = {
     if (!base) return null;
     const root = `/drives/${base.parentReference.driveId}/items/${base.id}`;
     const dirs = await this.get(`${root}/children?$top=200&$select=id,name,folder`);
+    this.people = dirs ? dirs.value.filter((d) => d.folder).map((d) => d.name.replace(/^\d+_/, '')) : [];
     const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
     if (!own) return null;
     const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(CFG.meisaiFolder)}:/children?$top=200`);
@@ -497,6 +500,45 @@ async function openMeisai(f, state) {
   }
 }
 
+// ---------- 確認用：ほかの人の画面を見る ----------
+// 個人フォルダが2つ以上見える人（所有者など）にだけメニューに出る。
+// 読めるのはログインした人が SharePoint で見られる範囲だけなので、権限のない人が使っても他人の明細は出ない。
+// 選んだ名前はアプリを閉じるまで覚える（sessionStorage）。
+const PREVIEW_KEY = 'previewAs';
+
+function setPreview(name) {
+  if (name) sessionStorage.setItem(PREVIEW_KEY, name);
+  else sessionStorage.removeItem(PREVIEW_KEY);
+  location.reload();
+}
+
+function updatePreview() {
+  const as = sessionStorage.getItem(PREVIEW_KEY);
+  $('previewBtn').hidden = (graph.people || []).length < 2;
+  const bar = $('previewBar');
+  bar.hidden = !as;
+  bar.textContent = '';
+  if (!as) return;
+  bar.textContent = `${as} さんの画面を表示中（確認用）`;
+  const b = document.createElement('button');
+  b.textContent = '自分の画面に戻す';
+  b.addEventListener('click', () => setPreview(null));
+  bar.append(document.createElement('br'), b);
+}
+
+function showPeople() {
+  const box = $('people');
+  box.textContent = '';
+  for (const name of graph.people || []) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.addEventListener('click', () => setPreview(name));
+    box.append(b);
+  }
+  $('menu').hidden = true;
+  box.hidden = false;
+}
+
 function setStatus(text) { $('status').textContent = text; }
 
 function showNotice(text, buttonLabel, onClick) {
@@ -688,6 +730,7 @@ async function refresh() {
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
+  updatePreview();
 }
 
 async function main() {
@@ -695,14 +738,22 @@ async function main() {
   $('menuBtn').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && e.target.id !== 'menuBtn') $('menu').hidden = true;
+    if (!e.target.closest('#people') && e.target.id !== 'previewBtn') $('people').hidden = true;
   });
   $('reloadBtn').addEventListener('click', () => { $('menu').hidden = true; refresh(); });
   $('welcomeLogin').addEventListener('click', () => graph.login());
+  $('previewBtn').addEventListener('click', showPeople);
+  if (PARAMS.get('as')) { // PC 用：アドレスに ?as=氏名 を付けても同じ
+    sessionStorage.setItem(PREVIEW_KEY, PARAMS.get('as').replace(/[\s　]/g, ''));
+    history.replaceState(history.state, '', location.pathname);
+  }
+  updatePreview();
   $('loginBtn').addEventListener('click', () => graph.login());
   $('logoutBtn').addEventListener('click', async () => {
     if (!confirm('ログアウトして、この端末に保存した資格証を消します。よろしいですか？')) return;
     await graph.logout();
     await clearSaved();
+    sessionStorage.removeItem(PREVIEW_KEY);
     location.reload();
   });
 
