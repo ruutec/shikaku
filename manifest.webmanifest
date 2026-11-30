@@ -1,11 +1,11 @@
 {
-  "name": "資格証",
-  "short_name": "資格証",
+  "name": "インテック",
+  "short_name": "インテック",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0f1b2d",
+  "background_color": "#0b2545",
   "theme_color": "#0f1b2d",
   "lang": "ja",
   "icons": [
