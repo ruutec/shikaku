@@ -576,6 +576,7 @@ function setPreview(name) {
 function updatePreview() {
   const as = sessionStorage.getItem(PREVIEW_KEY);
   $('previewBtn').hidden = (graph.people || []).length < 2;
+  $('openTestBtn').hidden = $('previewBtn').hidden;
   const bar = $('previewBar');
   bar.hidden = !as;
   bar.textContent = '';
@@ -585,6 +586,41 @@ function updatePreview() {
   b.textContent = '自分の画面に戻す';
   b.addEventListener('click', () => setPreview(null));
   bar.append(document.createElement('br'), b);
+}
+
+// 確認用：月報のファイルを Excel アプリで開く方法を、いくつか並べて試す（どれが効くかはスマホによる）
+async function showOpenTest() {
+  const box = $('people');
+  box.textContent = '';
+  const note = (text) => {
+    const p = document.createElement('p');
+    p.textContent = text;
+    box.append(p);
+  };
+  const keys = 'caches' in window ? await caches.keys() : [];
+  note(`アプリの版：${keys.map((k) => k.replace('shikaku-shell-', '')).join(', ') || '不明'}`);
+  const link = Object.values(links)[0];
+  const direct = link && link.direct;
+  if (!direct) {
+    note('ファイルの場所をまだ取れていません。数秒待ってからもう一度開いてください。');
+  } else {
+    const rest = direct.replace(/^https:\/\//, '');
+    const cases = [
+      ['1　Excel を直接（今の方式）', `ms-excel:ofe|u|${direct}`],
+      ['2　Excel を直接（記号を変えた形）', `ms-excel:ofe%7Cu%7C${direct}`],
+      ['3　Android 向け・Excel を指名', `intent://${rest}#Intent;scheme=https;package=com.microsoft.office.excel;end`],
+      ['4　Android 向け・Excel に合図つき', `intent:ofe%7Cu%7C${direct}#Intent;scheme=ms-excel;package=com.microsoft.office.excel;end`],
+      ['5　Android 向け・Microsoft 365 アプリを指名', `intent://${rest}#Intent;scheme=https;package=com.microsoft.office.officehubrow;end`],
+    ];
+    for (const [label, href] of cases) {
+      const a = document.createElement('a');
+      a.textContent = label;
+      a.href = href;
+      box.append(a);
+    }
+  }
+  $('menu').hidden = true;
+  box.hidden = false;
 }
 
 function showPeople() {
@@ -804,11 +840,12 @@ async function main() {
   $('menuBtn').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && e.target.id !== 'menuBtn') $('menu').hidden = true;
-    if (!e.target.closest('#people') && e.target.id !== 'previewBtn') $('people').hidden = true;
+    if (!e.target.closest('#people') && !['previewBtn', 'openTestBtn'].includes(e.target.id)) $('people').hidden = true;
   });
   $('reloadBtn').addEventListener('click', () => { $('menu').hidden = true; refresh(); });
   $('welcomeLogin').addEventListener('click', () => graph.login());
   $('previewBtn').addEventListener('click', showPeople);
+  $('openTestBtn').addEventListener('click', showOpenTest);
   if (PARAMS.get('as')) { // PC 用：アドレスに ?as=氏名 を付けても同じ
     sessionStorage.setItem(PREVIEW_KEY, PARAMS.get('as').replace(/[\s　]/g, ''));
     history.replaceState(history.state, '', location.pathname);
