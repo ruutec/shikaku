@@ -116,6 +116,7 @@ main[hidden] { display: none; }
 .yk-val { flex: 1; font-weight: 700; }
 .yk-val.warn { color: var(--danger); }
 .yk-note { margin: 14px 4px 0; font-size: 13px; color: var(--sub); }
+.docs-rows { margin-top: 18px; }
 .rows { display: flex; flex-direction: column; gap: 10px; }
 .row {
   display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px; text-align: left;

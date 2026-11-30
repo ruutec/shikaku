@@ -159,6 +159,21 @@ const graph = {
     return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${dir}/${it.name}`) })) : null;
   },
 
+  // 個人フォルダの sub フォルダの書類（一覧で出す用）。無ければ null
+  async docs(person, sub) {
+    const files = await this.personalFiles(person, sub);
+    if (!files) return null;
+    return files.map((it) => ({
+      id: it.id, name: it.name,
+      // ダウンロード用のアドレスは時間で切れるので、開くたびに取り直す
+      data: async () => {
+        const fresh = ((await this.personalFiles(person, sub)) || []).find((f) => f.id === it.id);
+        if (!fresh) throw new Error('ファイルが見つかりません');
+        return (await fetch(fresh['@microsoft.graph.downloadUrl'])).arrayBuffer();
+      },
+    }));
+  },
+
   // みんなで使うフォルダ（SharePoint のアドレスで指定）にあるファイル。開けなければ null
   async sharedFiles(folderUrl) {
     const b64 = btoa(unescape(encodeURIComponent(folderUrl)))
@@ -214,6 +229,10 @@ const local = {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(sub)}`;
     const files = await (await fetch(`_local/list?${q}`)).json();
     return files.length ? files.map((f) => ({ name: f.name, webUrl: `_local/file?${q}&name=${encodeURIComponent(f.name)}` })) : null;
+  },
+  async docs(person, sub) {
+    const files = await this.personalFiles(person, sub);
+    return files && files.map((f) => ({ id: f.name, name: f.name, data: async () => (await fetch(f.webUrl)).arrayBuffer() }));
   },
   async sharedFiles(folderUrl) {
     const q = `root=doc&path=${encodeURIComponent(decodeURI(folderUrl).split('Shared Documents/')[1] || '')}`;
@@ -355,11 +374,14 @@ const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu' }; // 画面�
 
 function applyView() {
   const inner = ui.view !== 'home';
-  const tile = (CFG.tiles || []).find((t) => t.view === ui.view);
+  const tile = (CFG.tiles || []).find((t) => viewOf(t) === ui.view);
   $('backBtn').hidden = !inner || ui.gate;
   $('person').textContent = inner && !ui.gate ? (tile ? tile.label : '') : (ui.person || APP_NAME);
   $('home').hidden = inner || ui.gate;
   for (const [v, id] of Object.entries(VIEWS)) $(id).hidden = ui.gate || ui.view !== v;
+  const isDocs = ui.view.startsWith('docs:');
+  $('docs').hidden = ui.gate || !isDocs;
+  if (isDocs && tile) renderDocs(tile.label);
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
@@ -387,6 +409,7 @@ function renderTiles() {
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
+    if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
     const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
     const link = isFile && links[t.label];
     if (isFile && !link) continue; // そのファイルが無い（見られない）人には出さない
@@ -406,8 +429,8 @@ function renderTiles() {
         el.addEventListener('click', () => openInBrowser(link));
       }
     } else {
-      el.dataset.view = t.view;
-      el.addEventListener('click', () => showView(t.view, true));
+      el.dataset.view = viewOf(t);
+      el.addEventListener('click', () => showView(viewOf(t), true));
     }
     const icon = document.createElement('span');
     icon.className = 'tile-icon';
@@ -416,7 +439,7 @@ function renderTiles() {
     label.className = 'tile-label';
     label.textContent = t.label;
     const small = document.createElement('small');
-    small.textContent = t.sub || '';
+    small.textContent = t.sub || (t.docs ? `${docs[t.label].length}件` : '');
     if (t.view) small.id = `tileSub-${t.view}`;
     el.append(icon, label, small);
     box.append(el);
@@ -551,6 +574,71 @@ async function openMeisai(f, state) {
     state.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
   } finally {
     meisaiBusy = false;
+  }
+}
+
+// ---------- 個人フォルダの書類を一覧で出すボタン（健康診断など） ----------
+// config.js の tiles で docs: { folder } を持つボタン。給料明細と同じで、端末には一覧（ファイル名）だけ覚え、中身は保存しない
+let docs = {};
+
+const viewOf = (t) => t.view || (t.docs ? `docs:${t.label}` : undefined);
+
+async function syncDocs(source) {
+  const person = await source.person();
+  const next = {};
+  for (const t of CFG.tiles || []) {
+    if (!t.docs) continue;
+    const files = (await source.docs(person, t.docs.folder)) || [];
+    next[t.label] = files
+      .filter((f) => EXTS.includes(f.name.split('.').pop().toLowerCase()))
+      .sort((a, b) => b.name.localeCompare(a.name, 'ja')); // 名前の大きい方（新しい年度）が上
+  }
+  docs = next;
+  const names = {};
+  for (const [label, files] of Object.entries(docs)) names[label] = files.map(({ id, name }) => ({ id, name }));
+  await store.put('meta', names, 'docs');
+  renderTiles();
+  applyView();
+}
+
+function renderDocs(label) {
+  const box = $('docs');
+  box.textContent = '';
+  const rows = document.createElement('div');
+  rows.className = 'rows docs-rows';
+  for (const f of docs[label] || []) {
+    const row = document.createElement('button');
+    row.className = 'row';
+    const title = document.createElement('span');
+    title.className = 'row-title';
+    title.textContent = titleOf(f.name);
+    const state = document.createElement('span');
+    state.className = 'row-state';
+    row.append(title, state);
+    row.addEventListener('click', () => openDoc(f, state));
+    rows.append(row);
+  }
+  box.append(rows);
+}
+
+let docBusy = false;
+async function openDoc(f, state) {
+  if (docBusy) return;
+  if (!f.data || !navigator.onLine) {
+    state.textContent = '電波のあるところで開けます';
+    return;
+  }
+  docBusy = true;
+  state.textContent = '読み込み中…';
+  try {
+    const { faces } = await renderFaces(await f.data(), f.name.split('.').pop().toLowerCase());
+    state.textContent = '';
+    await openViewer({ title: titleOf(f.name), pages: faces.length, blobs: faces });
+  } catch (e) {
+    console.error(e);
+    state.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
+  } finally {
+    docBusy = false;
   }
 }
 
@@ -896,6 +984,11 @@ async function refresh() {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
   try {
+    await syncDocs(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
+  try {
     await syncLinks(LOCAL ? local : graph);
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
@@ -942,6 +1035,7 @@ async function main() {
 
   ui.person = (await store.get('meta', 'person')) || '';
   links = (await store.get('meta', 'links')) || {};
+  docs = (await store.get('meta', 'docs')) || {};
   yukyu = (await store.get('meta', 'yukyu')) || null;
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
