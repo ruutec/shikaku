@@ -814,7 +814,22 @@ async function main() {
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
 
   if (!LOCAL) {
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) {
+      // 新しい版が入ったら、開いている画面を一度だけ読み直す（そのままだと次に開き直すまで古い画面のまま）
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        location.reload();
+      });
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        // アプリに戻ってきた時にも、新しい版が出ていないか見に行く
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') reg.update().catch(() => {});
+        });
+      }).catch(() => {});
+    }
     const ready = await graph.init().catch((e) => { console.error(e); return true; });
     if (!ready) {
       showWelcome('設定がまだ終わっていません（config.js の clientId が空です）。', false, true);
