@@ -139,6 +139,11 @@ const graph = {
 
   // 個人フォルダ（番号_氏名）の給料明細。フォルダが無ければ null
   async meisaiFiles(person) {
+    return this.personalFiles(person, CFG.meisaiFolder);
+  },
+
+  // 個人フォルダ（番号_氏名）の中の sub フォルダにあるファイル。無ければ null
+  async personalFiles(person, sub) {
     const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
       .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
     const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
@@ -148,7 +153,7 @@ const graph = {
     this.people = dirs ? dirs.value.filter((d) => d.folder).map((d) => d.name.replace(/^\d+_/, '')) : [];
     const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
     if (!own) return null;
-    const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(CFG.meisaiFolder)}:/children?$top=200`);
+    const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(sub)}:/children?$top=200`);
     return page ? page.value.filter((it) => it.file) : null;
   },
 
@@ -185,6 +190,11 @@ const local = {
       }
     }
     return out;
+  },
+  async personalFiles(person, sub) {
+    const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(sub)}`;
+    const files = await (await fetch(`_local/list?${q}`)).json();
+    return files.length ? files.map((f) => ({ name: f.name, webUrl: `_local/file?${q}&name=${encodeURIComponent(f.name)}` })) : null;
   },
   async meisai(person) {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(CFG.meisaiFolder)}`;
@@ -345,10 +355,12 @@ function renderTiles() {
   box.textContent = '';
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
-    const el = document.createElement(t.url ? 'a' : 'button');
+    const href = t.url || (t.personal && links[t.label]);
+    if (t.personal && !href) continue; // そのファイルが無い人には出さない
+    const el = document.createElement(href ? 'a' : 'button');
     el.className = 'tile';
-    if (t.url) {
-      el.href = t.url;
+    if (href) {
+      el.href = href;
       el.target = '_blank';
       el.rel = 'noopener';
     } else {
@@ -498,6 +510,32 @@ async function openMeisai(f, state) {
   } finally {
     meisaiBusy = false;
   }
+}
+
+// ---------- 個人フォルダのファイルを開くボタン（月報など） ----------
+// config.js の tiles で personal: { folder, match } を持つボタン。その人のフォルダに当てはまるファイルがある時だけ出る
+let links = {};
+
+function pickFile(files, rule) {
+  const words = [].concat(rule.match);
+  return files
+    .filter((f) => words.some((w) => f.name.includes(w)) && !/backup|\.bak$/i.test(f.name) && !f.name.startsWith('~$'))
+    .sort((a, b) => b.name.localeCompare(a.name, 'ja'))[0]; // 名前の大きい方（26-27 > 25-26）＝新しい年度
+}
+
+async function syncLinks(source) {
+  const person = await source.person();
+  const next = {};
+  for (const t of CFG.tiles || []) {
+    if (!t.personal) continue;
+    const files = await source.personalFiles(person, t.personal.folder);
+    const f = files && pickFile(files, t.personal);
+    if (f) next[t.label] = f.webUrl;
+  }
+  links = next;
+  await store.put('meta', links, 'links');
+  renderTiles();
+  applyView();
 }
 
 // ---------- 確認用：ほかの人の画面を見る ----------
@@ -730,6 +768,11 @@ async function refresh() {
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
+  try {
+    await syncLinks(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
   updatePreview();
 }
 
@@ -766,6 +809,7 @@ async function main() {
   renderTiles();
 
   ui.person = (await store.get('meta', 'person')) || '';
+  links = (await store.get('meta', 'links')) || {};
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
 
