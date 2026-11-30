@@ -10,12 +10,15 @@ window.APP_CONFIG = {
   //   給料明細のボタンは、その人の個人フォルダに明細がある時だけ出る
   //   個人フォルダのファイルを開く … { icon: "絵文字", label: "名前", personal: { folder: "フォルダ名", match: ["名前に含む語"] } }
   //     （当てはまるファイルのうち、名前がいちばん大きいもの＝新しい年度を開く。backup は除く。無い人には出ない）
+  //   みんなで使うファイルを開く … { icon: "絵文字", label: "名前", shared: { folder: "SharePoint のフォルダのアドレス", match: ["名前に含む語"], mode: "view" } }
+  //     （選び方は上と同じ。mode: "view" は見るだけで開く＝うっかり書き換えない。外すと入力できる形で開く）
   //   sub: "小さい説明" を足すと、名前の下に出る
   tiles: [
     { icon: "🪪", label: "資格証", view: "shikaku" },
     { icon: "💴", label: "給料明細", view: "meisai" },
     { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
+    { icon: "📅", label: "シフト", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"], mode: "view" } },
     { icon: "📘", label: "ハンドブック", url: "https://intec.link/handbook/" },
   ],
   // 個人フォルダ（この下に 番号_氏名 が並ぶ）。給料明細は、その中の meisaiFolder を読む

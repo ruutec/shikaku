@@ -159,6 +159,16 @@ const graph = {
     return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${dir}/${it.name}`) })) : null;
   },
 
+  // みんなで使うフォルダ（SharePoint のアドレスで指定）にあるファイル。開けなければ null
+  async sharedFiles(folderUrl) {
+    const b64 = btoa(unescape(encodeURIComponent(folderUrl)))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    if (!base) return null;
+    const page = await this.get(`/drives/${base.parentReference.driveId}/items/${base.id}/children?$top=200`);
+    return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${folderUrl}/${it.name}`) })) : null;
+  },
+
   // 個人フォルダの有給データ（json）。無ければ null
   async yukyu(person) {
     const files = await this.personalFiles(person, CFG.yukyuFolder);
@@ -202,6 +212,11 @@ const local = {
   },
   async personalFiles(person, sub) {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(sub)}`;
+    const files = await (await fetch(`_local/list?${q}`)).json();
+    return files.length ? files.map((f) => ({ name: f.name, webUrl: `_local/file?${q}&name=${encodeURIComponent(f.name)}` })) : null;
+  },
+  async sharedFiles(folderUrl) {
+    const q = `root=doc&path=${encodeURIComponent(decodeURI(folderUrl).split('Shared Documents/')[1] || '')}`;
     const files = await (await fetch(`_local/list?${q}`)).json();
     return files.length ? files.map((f) => ({ name: f.name, webUrl: `_local/file?${q}&name=${encodeURIComponent(f.name)}` })) : null;
   },
@@ -372,16 +387,17 @@ function renderTiles() {
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
-    const link = t.personal && links[t.label];
-    if (t.personal && !link) continue; // そのファイルが無い人には出さない
-    const appHref = t.personal && officeHref(link); // スマホなら Excel などのアプリで直接開くリンク
+    const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
+    const link = isFile && links[t.label];
+    if (isFile && !link) continue; // そのファイルが無い（見られない）人には出さない
+    const appHref = isFile && officeHref(link); // スマホなら Excel などのアプリで直接開くリンク
     const el = document.createElement(t.url || appHref ? 'a' : 'button');
     el.className = 'tile';
     if (t.url) {
       el.href = t.url;
       el.target = '_blank';
       el.rel = 'noopener';
-    } else if (t.personal) {
+    } else if (isFile) {
       el.dataset.personal = t.label;
       if (appHref) {
         el.href = appHref;
@@ -611,7 +627,9 @@ const OFFICE_APPS = { xlsx: 'ms-excel', xlsm: 'ms-excel', xls: 'ms-excel', docx:
 function officeHref(link) {
   if (!link || typeof link === 'string') return null; // 文字だけなのは前の版が覚えた形
   const scheme = OFFICE_APPS[(link.direct || '').split('.').pop().toLowerCase()];
-  return scheme && /Android|iPhone|iPad/.test(navigator.userAgent) ? `${scheme}:ofe|u|${link.direct}` : null;
+  const how = link.mode === 'view' ? 'ofv' : 'ofe'; // ofv＝見るだけ、ofe＝入力できる形
+  const url = link.direct.replace(/'/g, '%27');
+  return scheme && /Android|iPhone|iPad/.test(navigator.userAgent) ? `${scheme}:${how}|u|${url}` : null;
 }
 
 function openInBrowser(link) {
@@ -630,10 +648,11 @@ async function syncLinks(source) {
   const person = await source.person();
   const next = {};
   for (const t of CFG.tiles || []) {
-    if (!t.personal) continue;
-    const files = await source.personalFiles(person, t.personal.folder);
-    const f = files && pickFile(files, t.personal);
-    if (f) next[t.label] = { web: f.webUrl, direct: f.directUrl || '' };
+    const rule = t.personal || t.shared;
+    if (!rule) continue;
+    const files = t.personal ? await source.personalFiles(person, rule.folder) : await source.sharedFiles(rule.folder);
+    const f = files && pickFile(files, rule);
+    if (f) next[t.label] = { web: f.webUrl, direct: f.directUrl || '', mode: rule.mode || '' };
   }
   links = next;
   await store.put('meta', links, 'links');
