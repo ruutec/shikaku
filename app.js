@@ -159,6 +159,13 @@ const graph = {
     return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${dir}/${it.name}`) })) : null;
   },
 
+  // 個人フォルダの有給データ（json）。無ければ null
+  async yukyu(person) {
+    const files = await this.personalFiles(person, CFG.yukyuFolder);
+    const f = files && files.find((it) => /\.json$/i.test(it.name));
+    return f ? (await fetch(f['@microsoft.graph.downloadUrl'])).json() : null;
+  },
+
   async meisai(person) {
     const files = await this.meisaiFiles(person);
     if (!files) return null;
@@ -197,6 +204,11 @@ const local = {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(sub)}`;
     const files = await (await fetch(`_local/list?${q}`)).json();
     return files.length ? files.map((f) => ({ name: f.name, webUrl: `_local/file?${q}&name=${encodeURIComponent(f.name)}` })) : null;
+  },
+  async yukyu(person) {
+    const files = await this.personalFiles(person, CFG.yukyuFolder);
+    const f = files && files.find((it) => /\.json$/i.test(it.name));
+    return f ? (await fetch(f.webUrl)).json() : null;
   },
   async meisai(person) {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(CFG.meisaiFolder)}`;
@@ -324,7 +336,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -342,6 +354,8 @@ function applyView() {
   }
   const count = $('tileSub-shikaku');
   if (count) count.textContent = items.length ? `${items.length}件` : '';
+  const left = $('tileSub-yukyu');
+  if (left) left.textContent = yukyu ? `残り${yukyu.balance}日` : '';
 }
 
 function showView(view, push) {
@@ -357,6 +371,7 @@ function renderTiles() {
   box.textContent = '';
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
+    if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
     const link = t.personal && links[t.label];
     if (t.personal && !link) continue; // そのファイルが無い人には出さない
     const appHref = t.personal && officeHref(link); // スマホなら Excel などのアプリで直接開くリンク
@@ -521,6 +536,61 @@ async function openMeisai(f, state) {
   } finally {
     meisaiBusy = false;
   }
+}
+
+// ---------- 有給 ----------
+// 月報集計ソフトが個人フォルダに書き出す1人ぶんのデータ（json）を読んで出す。計算はしない
+let yukyu = null;
+
+function setYukyu(data) {
+  yukyu = data && typeof data.balance === 'number' ? data : null;
+  renderTiles();
+  renderYukyu();
+  applyView();
+}
+
+async function syncYukyu(source) {
+  setYukyu(await source.yukyu(await source.person()));
+  await store.put('meta', yukyu, 'yukyu');
+}
+
+function ymd(iso, withYear) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return withYear ? `${y}/${m}/${d}` : `${m}/${d}`;
+}
+
+function renderYukyu() {
+  const box = $('yukyu');
+  box.textContent = '';
+  if (!yukyu) return;
+  const y = yukyu;
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const big = el('section', 'yk-big');
+  big.append(el('div', 'yk-label', '残り'), el('div', 'yk-num', String(y.balance)), el('div', 'yk-unit', '日'));
+  box.append(big, el('p', 'yk-asof', `${ymd(y.asof)} 時点（月報より）`));
+
+  const rows = el('div', 'yk-rows');
+  const add = (label, value, cls) => {
+    const r = el('div', 'yk-row');
+    r.append(el('span', 'yk-key', label), el('span', `yk-val ${cls || ''}`, value));
+    rows.append(r);
+  };
+  if (!y.obligated) add('年5日の取得', `対象外（${ymd(y.next_grant)} の付与から対象）`);
+  else if (y.need) add('年5日の取得', `あと${y.need}日（${ymd(y.deadline)} まで）`, 'warn');
+  else add('年5日の取得', '達成');
+  if (y.expiring > 0) add('消える分', `${y.expiring}日（${ymd(y.deadline)} までに使わないと消えます）`, 'warn');
+  else add('消える分', 'なし');
+  const carry = y.carry < 0 ? `調整 −${-y.carry}日` : `繰越 ${y.carry}日`;
+  add('内訳', `付与 ${y.grant}日 ＋ ${carry} − 取得 ${y.taken}日`);
+  add('付与日', `${ymd(y.grant_date, true)}（次は ${ymd(y.next_grant, true)}）`);
+  if (y.planned.length) add('これからの予定', y.planned.map((d) => ymd(d)).join('、'));
+  add('取った日', y.dates.length ? y.dates.map((d) => ymd(d)).join('、') : 'まだありません');
+  box.append(rows, el('p', 'yk-note', '数字は月報（出勤簿）から自動で出しています。違っていたら、シフト表と月報を確認して事務に知らせてください。'));
 }
 
 // ---------- 個人フォルダのファイルを開くボタン（月報など） ----------
@@ -802,6 +872,11 @@ async function refresh() {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
   try {
+    await syncYukyu(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
+  try {
     await syncLinks(LOCAL ? local : graph);
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
@@ -848,7 +923,9 @@ async function main() {
 
   ui.person = (await store.get('meta', 'person')) || '';
   links = (await store.get('meta', 'links')) || {};
+  yukyu = (await store.get('meta', 'yukyu')) || null;
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
+  renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
 
   if (!LOCAL) {

@@ -102,6 +102,20 @@ main { padding: 4px 16px calc(env(safe-area-inset-bottom) + 28px); max-width: 11
 .tile-label { font-size: 17px; font-weight: 700; }
 .tile small { font-size: 13px; color: var(--sub); min-height: 18px; }
 main[hidden] { display: none; }
+.yk-big {
+  display: flex; align-items: baseline; justify-content: center; gap: 10px; margin-top: 22px; padding: 22px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
+}
+.yk-label, .yk-unit { font-size: 20px; font-weight: 700; color: var(--sub); }
+.yk-num { font-size: 72px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.yk-asof { margin: 8px 4px 16px; text-align: right; font-size: 13px; color: var(--sub); }
+.yk-rows { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.yk-row { display: flex; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.yk-row:last-child { border-bottom: 0; }
+.yk-key { flex: 0 0 7.2em; font-size: 14px; color: var(--sub); padding-top: 2px; }
+.yk-val { flex: 1; font-weight: 700; }
+.yk-val.warn { color: var(--danger); }
+.yk-note { margin: 14px 4px 0; font-size: 13px; color: var(--sub); }
 .rows { display: flex; flex-direction: column; gap: 10px; }
 .row {
   display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px; text-align: left;
