@@ -226,7 +226,8 @@ async function sync(source) {
     const person = await source.person();
     if ((await store.get('meta', 'person')) !== person) await clearSaved();
     await store.put('meta', person, 'person');
-    $('person').textContent = person;
+    ui.person = person;
+    applyView();
 
     const remote = (await source.list(person)).filter(wanted);
     const saved = new Map((await store.all('items')).map((i) => [i.id, i]));
@@ -266,6 +267,65 @@ async function removeFaces(item) {
 // ---------- 一覧 ----------
 let items = [];
 let thumbUrls = [];
+
+// ---------- 画面の切り替え（ホーム ⇔ 中の画面） ----------
+// gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
+const ui = { view: 'home', person: '', welcome: null, gate: false };
+const APP_NAME = 'インテック';
+
+function applyView() {
+  const inner = ui.view !== 'home';
+  const tile = (CFG.tiles || []).find((t) => t.view === ui.view);
+  $('backBtn').hidden = !inner || ui.gate;
+  $('person').textContent = inner && !ui.gate ? (tile ? tile.label : '') : (ui.person || APP_NAME);
+  $('home').hidden = inner || ui.gate;
+  $('list').hidden = !inner || ui.gate;
+  const w = !!ui.welcome && !items.length && (inner || ui.gate);
+  $('welcome').hidden = !w;
+  if (w) {
+    $('welcomeTitle').textContent = ui.gate ? APP_NAME : (tile ? tile.label : APP_NAME);
+    $('welcomeText').textContent = ui.welcome.text;
+    $('welcomeLogin').hidden = !ui.welcome.canLogin;
+  }
+  const count = $('tileSub-shikaku');
+  if (count) count.textContent = items.length ? `${items.length}件` : '';
+}
+
+function showView(view, push) {
+  if (ui.view === view) return;
+  ui.view = view;
+  if (push) history.pushState({ view }, '');
+  applyView();
+  window.scrollTo(0, 0);
+}
+
+function renderTiles() {
+  const box = $('tiles');
+  box.textContent = '';
+  for (const t of CFG.tiles || []) {
+    const el = document.createElement(t.url ? 'a' : 'button');
+    el.className = 'tile';
+    if (t.url) {
+      el.href = t.url;
+      el.target = '_blank';
+      el.rel = 'noopener';
+    } else {
+      el.dataset.view = t.view;
+      el.addEventListener('click', () => showView(t.view, true));
+    }
+    const icon = document.createElement('span');
+    icon.className = 'tile-icon';
+    icon.textContent = t.icon || '';
+    const label = document.createElement('span');
+    label.className = 'tile-label';
+    label.textContent = t.label;
+    const small = document.createElement('small');
+    small.textContent = t.sub || '';
+    if (t.view) small.id = `tileSub-${t.view}`;
+    el.append(icon, label, small);
+    box.append(el);
+  }
+}
 
 async function renderList() {
   items = (await store.all('items')).sort((a, b) => a.section - b.section || a.title.localeCompare(b.title, 'ja'));
@@ -307,7 +367,7 @@ async function renderList() {
     }
     list.append(h, grid);
   }
-  $('welcome').hidden = items.length > 0 || $('welcome').dataset.force !== '1';
+  applyView();
   return items.length;
 }
 
@@ -325,15 +385,15 @@ function showNotice(text, buttonLabel, onClick) {
   }
 }
 
-function showWelcome(text, canLogin) {
+// gate=true はログイン待ち（ホームごと隠す）。それ以外は資格証の画面の中にだけ出す
+function showWelcome(text, canLogin, gate) {
   if (items.length) { // 保存済みがあるときは一覧を隠さず、上に知らせだけ出す
     showNotice(text, canLogin ? 'ログイン' : null, () => graph.login());
     return;
   }
-  $('welcome').dataset.force = '1';
-  $('welcome').hidden = false;
-  $('welcomeText').textContent = text;
-  $('welcomeLogin').hidden = !canLogin;
+  ui.welcome = { text, canLogin };
+  ui.gate = !!gate;
+  applyView();
 }
 
 // ---------- 全画面表示（ピンチ拡大・めくり） ----------
@@ -471,6 +531,9 @@ function initViewer() {
 // ---------- 起動 ----------
 async function refresh() {
   const hasSaved = items.length > 0;
+  ui.welcome = null;
+  ui.gate = false;
+  applyView();
   if (!navigator.onLine) {
     setStatus(hasSaved ? 'オフライン（保存済みを表示）' : 'オフライン');
     if (!hasSaved) showWelcome('電波のあるところで一度開くと、資格証が保存されます。', false);
@@ -483,7 +546,7 @@ async function refresh() {
     if (e instanceof NeedLogin) {
       setStatus(hasSaved ? '保存済みを表示中' : '');
       if (hasSaved) showNotice('ログインが切れています。保存済みの資格証はこのまま見られます。', 'ログインして更新', () => graph.login());
-      else showWelcome('会社のアカウントでログインすると、自分の資格証が表示されます。', true);
+      else showWelcome('会社のアカウントでログインしてください。', true, true);
     } else if (e instanceof NoFolder) {
       setStatus('');
       showWelcome(`「${e.message}」のフォルダが資格証の置き場に見つかりません。\n事務に知らせてください。`, false);
@@ -511,15 +574,22 @@ async function main() {
     location.reload();
   });
 
-  const savedPerson = await store.get('meta', 'person');
-  if (savedPerson) $('person').textContent = savedPerson;
+  $('backBtn').addEventListener('click', () => history.back());
+  window.addEventListener('popstate', () => {
+    ui.view = (history.state && history.state.view) || 'home';
+    applyView();
+  });
+  ui.view = (history.state && history.state.view) || 'home';
+  renderTiles();
+
+  ui.person = (await store.get('meta', 'person')) || '';
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
 
   if (!LOCAL) {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     const ready = await graph.init().catch((e) => { console.error(e); return true; });
     if (!ready) {
-      showWelcome('設定がまだ終わっていません（config.js の clientId が空です）。', false);
+      showWelcome('設定がまだ終わっていません（config.js の clientId が空です）。', false, true);
       return;
     }
     $('loginBtn').hidden = !!graph.account;
@@ -528,7 +598,7 @@ async function main() {
   window.addEventListener('online', refresh);
 
   const m = location.hash.match(/^#v=(\d+)$/); // 確認用：#v=番号 でそのカードを開く
-  if (m && items[+m[1]]) openViewer(items[+m[1]]);
+  if (m && items[+m[1]]) { showView('shikaku', true); openViewer(items[+m[1]]); }
 }
 
 main();

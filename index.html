@@ -15,6 +15,7 @@
 </head>
 <body>
 <header class="bar">
+  <button id="backBtn" class="icon-btn" aria-label="戻る" hidden>‹</button>
   <div class="bar-main">
     <h1 id="person">インテック</h1>
     <p id="status" class="status"></p>
@@ -30,12 +31,14 @@
 
 <div id="notice" class="notice" hidden></div>
 
-<main id="list"></main>
+<main id="home"><div id="tiles" class="tiles"></div></main>
+
+<main id="list" hidden></main>
 
 <section id="welcome" class="welcome" hidden>
   <img src="icons/icon-192.png" alt="" width="96" height="96">
-  <h2>インテック</h2>
-  <p id="welcomeText">会社のアカウントでログインすると、自分の資格証が表示されます。</p>
+  <h2 id="welcomeTitle">インテック</h2>
+  <p id="welcomeText"></p>
   <button id="welcomeLogin" class="primary">ログイン</button>
 </section>
 
