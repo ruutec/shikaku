@@ -95,6 +95,16 @@ main { padding: 4px 16px calc(env(safe-area-inset-bottom) + 28px); max-width: 11
 .tile-label { font-size: 17px; font-weight: 700; }
 .tile small { font-size: 13px; color: var(--sub); min-height: 18px; }
 main[hidden] { display: none; }
+.rows { display: flex; flex-direction: column; gap: 10px; }
+.row {
+  display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px; text-align: left;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); cursor: pointer;
+}
+.row:active { transform: scale(.99); }
+.row-title { flex: 1; font-size: 19px; font-weight: 700; }
+.row-kind { font-size: 14px; color: var(--sub); }
+.row-kind.bonus { color: var(--accent); font-weight: 700; }
+.row-state { font-size: 13px; color: var(--sub); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 12px; }
 .card {
   display: flex; flex-direction: column; padding: 0; text-align: left;

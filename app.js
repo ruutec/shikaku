@@ -134,6 +134,34 @@ const graph = {
     }
     return out;
   },
+
+  // 個人フォルダ（番号_氏名）の給料明細。フォルダが無ければ null
+  async meisaiFiles(person) {
+    const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    if (!base) return null;
+    const root = `/drives/${base.parentReference.driveId}/items/${base.id}`;
+    const dirs = await this.get(`${root}/children?$top=200&$select=id,name,folder`);
+    const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
+    if (!own) return null;
+    const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(CFG.meisaiFolder)}:/children?$top=200`);
+    return page ? page.value.filter((it) => it.file) : null;
+  },
+
+  async meisai(person) {
+    const files = await this.meisaiFiles(person);
+    if (!files) return null;
+    return files.map((it) => ({
+      id: it.id, name: it.name,
+      // ダウンロード用のアドレスは時間で切れるので、開くたびに取り直す
+      data: async () => {
+        const fresh = ((await this.meisaiFiles(person)) || []).find((f) => f.id === it.id);
+        if (!fresh) throw new Error('ファイルが見つかりません');
+        return (await fetch(fresh['@microsoft.graph.downloadUrl'])).arrayBuffer();
+      },
+    }));
+  },
 };
 
 // ---------- 取得元：開発用のローカルフォルダ ----------
@@ -154,6 +182,15 @@ const local = {
       }
     }
     return out;
+  },
+  async meisai(person) {
+    const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(CFG.meisaiFolder)}`;
+    const files = await (await fetch(`_local/list?${q}`)).json();
+    if (!files.length) return null;
+    return files.map((f) => ({
+      id: f.name, name: f.name,
+      data: async () => (await fetch(`_local/file?${q}&name=${encodeURIComponent(f.name)}`)).arrayBuffer(),
+    }));
   },
 };
 
@@ -272,6 +309,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
+const VIEWS = { shikaku: 'list', meisai: 'meisai' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -279,8 +317,8 @@ function applyView() {
   $('backBtn').hidden = !inner || ui.gate;
   $('person').textContent = inner && !ui.gate ? (tile ? tile.label : '') : (ui.person || APP_NAME);
   $('home').hidden = inner || ui.gate;
-  $('list').hidden = !inner || ui.gate;
-  const w = !!ui.welcome && !items.length && (inner || ui.gate);
+  for (const [v, id] of Object.entries(VIEWS)) $(id).hidden = ui.gate || ui.view !== v;
+  const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
     $('welcomeTitle').textContent = ui.gate ? APP_NAME : (tile ? tile.label : APP_NAME);
@@ -303,6 +341,7 @@ function renderTiles() {
   const box = $('tiles');
   box.textContent = '';
   for (const t of CFG.tiles || []) {
+    if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     const el = document.createElement(t.url ? 'a' : 'button');
     el.className = 'tile';
     if (t.url) {
@@ -371,6 +410,93 @@ async function renderList() {
   return items.length;
 }
 
+// ---------- 給料明細 ----------
+// 端末には一覧（ファイル名）だけ覚える。中身は開くたびに取りに行き、保存しない
+let meisai = [];
+
+function meisaiInfo(name) {
+  const base = name.replace(/\.[^.]+$/, '').normalize('NFKC').replace(/\s/g, '');
+  const y = base.match(/R(\d+)年/);
+  const m = base.match(/年(\d+)月/);
+  const season = (base.match(/[春夏秋冬]/) || [])[0];
+  const bonus = base.includes('賞与');
+  if (!y || (!m && !season)) return { year: 0, key: 0, title: name.replace(/\.[^.]+$/, ''), kind: '' };
+  const month = m ? +m[1] : { 春: 6, 夏: 8, 秋: 10, 冬: 12 }[season];
+  return {
+    year: +y[1],
+    key: +y[1] * 100 + month + (bonus ? 0.5 : 0),
+    title: bonus ? (season ? `${season}の賞与` : `${month}月の賞与`) : `${month}月分`,
+    kind: bonus ? '賞与' : '給料',
+  };
+}
+
+function setMeisai(files) {
+  meisai = files.filter((f) => /\.pdf$/i.test(f.name))
+    .map((f) => ({ ...f, ...meisaiInfo(f.name) }))
+    .sort((a, b) => b.key - a.key || a.name.localeCompare(b.name, 'ja'));
+  renderTiles();
+  renderMeisai();
+  applyView();
+}
+
+async function syncMeisai(source) {
+  const files = (await source.meisai(await source.person())) || [];
+  setMeisai(files);
+  await store.put('meta', meisai.map(({ id, name }) => ({ id, name })), 'meisai');
+}
+
+function renderMeisai() {
+  const box = $('meisai');
+  box.textContent = '';
+  let year = null;
+  let rows = null;
+  for (const f of meisai) {
+    if (f.year !== year) {
+      year = f.year;
+      const h = document.createElement('h2');
+      h.className = 'section-title';
+      h.textContent = year ? `令和${year}年（${2018 + year}年）` : 'その他';
+      rows = document.createElement('div');
+      rows.className = 'rows';
+      box.append(h, rows);
+    }
+    const row = document.createElement('button');
+    row.className = 'row';
+    const title = document.createElement('span');
+    title.className = 'row-title';
+    title.textContent = f.title;
+    const kind = document.createElement('span');
+    kind.className = 'row-kind' + (f.kind === '賞与' ? ' bonus' : '');
+    kind.textContent = f.kind;
+    const state = document.createElement('span');
+    state.className = 'row-state';
+    row.append(title, kind, state);
+    row.addEventListener('click', () => openMeisai(f, state));
+    rows.append(row);
+  }
+}
+
+let meisaiBusy = false;
+async function openMeisai(f, state) {
+  if (meisaiBusy) return;
+  if (!f.data || !navigator.onLine) {
+    state.textContent = '電波のあるところで開けます';
+    return;
+  }
+  meisaiBusy = true;
+  state.textContent = '読み込み中…';
+  try {
+    const { faces } = await renderFaces(await f.data(), 'pdf');
+    state.textContent = '';
+    await openViewer({ title: `${f.year ? `R${f.year}年` : ''}${f.title}`, pages: faces.length, blobs: faces });
+  } catch (e) {
+    console.error(e);
+    state.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
+  } finally {
+    meisaiBusy = false;
+  }
+}
+
 function setStatus(text) { $('status').textContent = text; }
 
 function showNotice(text, buttonLabel, onClick) {
@@ -422,7 +548,7 @@ function closeViewer(fromPop) {
 async function showFace(page) {
   const item = view.item;
   view.page = (page + item.pages) % item.pages;
-  const blob = await store.get('faces', `${item.id}#${view.page}`);
+  const blob = item.blobs ? item.blobs[view.page] : await store.get('faces', `${item.id}#${view.page}`);
   if (view.url) URL.revokeObjectURL(view.url);
   view.url = URL.createObjectURL(blob);
   $('face').src = view.url;
@@ -432,7 +558,7 @@ async function showFace(page) {
   if (item.pages < 2) return;
   for (let i = 0; i < item.pages; i++) {
     const b = document.createElement('button');
-    b.textContent = item.pages === 2 ? ['表', '裏'][i] : `${i + 1}`;
+    b.textContent = item.pages === 2 && !item.blobs ? ['表', '裏'][i] : `${i + 1}`;
     b.setAttribute('aria-current', String(i === view.page));
     b.addEventListener('click', () => showFace(i));
     nav.append(b);
@@ -556,6 +682,12 @@ async function refresh() {
       if (!hasSaved) showWelcome(`読み込めませんでした。\n${e.message}`, false);
     }
   }
+  // 給料明細は資格証とは別に確かめる（資格証のフォルダが無い人にも出す）
+  try {
+    await syncMeisai(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
 }
 
 async function main() {
@@ -583,6 +715,7 @@ async function main() {
   renderTiles();
 
   ui.person = (await store.get('meta', 'person')) || '';
+  setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
 
   if (!LOCAL) {
