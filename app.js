@@ -154,7 +154,9 @@ const graph = {
     const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
     if (!own) return null;
     const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(sub)}:/children?$top=200`);
-    return page ? page.value.filter((it) => it.file) : null;
+    // directUrl はファイルそのもののアドレス（Excel などのアプリに渡す用）
+    const dir = `${CFG.personalUrl}/${own.name}/${sub}`;
+    return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${dir}/${it.name}`) })) : null;
   },
 
   async meisai(person) {
@@ -355,14 +357,17 @@ function renderTiles() {
   box.textContent = '';
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
-    const href = t.url || (t.personal && links[t.label]);
-    if (t.personal && !href) continue; // そのファイルが無い人には出さない
-    const el = document.createElement(href ? 'a' : 'button');
+    const link = t.personal && links[t.label];
+    if (t.personal && !link) continue; // そのファイルが無い人には出さない
+    const el = document.createElement(t.url ? 'a' : 'button');
     el.className = 'tile';
-    if (href) {
-      el.href = href;
+    if (t.url) {
+      el.href = t.url;
       el.target = '_blank';
       el.rel = 'noopener';
+    } else if (t.personal) {
+      el.dataset.personal = t.label;
+      el.addEventListener('click', () => openOffice(link));
     } else {
       el.dataset.view = t.view;
       el.addEventListener('click', () => showView(t.view, true));
@@ -523,6 +528,24 @@ function pickFile(files, rule) {
     .sort((a, b) => b.name.localeCompare(a.name, 'ja'))[0]; // 名前の大きい方（26-27 > 25-26）＝新しい年度
 }
 
+// スマホでは Excel などのアプリで直接開く（ブラウザ経由だと「アプリで開き直す」の一手間が入るため）。
+// アプリが入っていなくて何も起きなかった時と、PC では、ブラウザで開く
+const OFFICE_APPS = { xlsx: 'ms-excel', xlsm: 'ms-excel', xls: 'ms-excel', docx: 'ms-word', doc: 'ms-word', pptx: 'ms-powerpoint' };
+
+function openOffice(link) {
+  if (typeof link === 'string') link = { web: link }; // 前の版が覚えた形
+  const scheme = OFFICE_APPS[(link.direct || '').split('.').pop().toLowerCase()];
+  if (!scheme || !/Android|iPhone|iPad/.test(navigator.userAgent)) {
+    window.open(link.web, '_blank', 'noopener');
+    return;
+  }
+  const timer = setTimeout(() => {
+    if (document.visibilityState === 'visible') window.open(link.web, '_blank', 'noopener');
+  }, 2000);
+  document.addEventListener('visibilitychange', () => clearTimeout(timer), { once: true });
+  location.href = `${scheme}:ofe|u|${link.direct}`;
+}
+
 async function syncLinks(source) {
   const person = await source.person();
   const next = {};
@@ -530,7 +553,7 @@ async function syncLinks(source) {
     if (!t.personal) continue;
     const files = await source.personalFiles(person, t.personal.folder);
     const f = files && pickFile(files, t.personal);
-    if (f) next[t.label] = f.webUrl;
+    if (f) next[t.label] = { web: f.webUrl, direct: f.directUrl || '' };
   }
   links = next;
   await store.put('meta', links, 'links');
