@@ -1,6 +1,6 @@
 // アプリ本体（画面・スクリプト）を端末に置いて、電波がなくても開けるようにする。
 // 資格証の画像そのものは app.js が IndexedDB に保存する。
-const VERSION = 'shikaku-shell-v12';
+const VERSION = 'shikaku-shell-v13';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'vendor/msal-browser.min.js', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js',
@@ -8,7 +8,9 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // ブラウザが持っている古い写し（配信元の指定で10分ほど残る）を使わず、必ず配信元から取り直す
+  const fresh = SHELL.map((u) => new Request(u, { cache: 'reload' }));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(fresh)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -37,7 +39,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.open(VERSION).then(async (cache) => {
       const hit = await cache.match(e.request, { ignoreSearch: true });
-      const net = fetch(e.request).then((res) => {
+      const net = fetch(e.request.url, { cache: 'no-cache' }).then((res) => { // 古い写しを使わず配信元に確かめる
         if (res.ok) cache.put(e.request, res.clone());
         return res;
       }).catch(() => hit);
