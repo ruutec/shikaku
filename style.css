@@ -184,3 +184,73 @@ main[hidden] { display: none; }
   border: 2px solid #8a94a3; background: transparent; color: #fff; font-weight: 700;
 }
 .face-nav button[aria-current="true"] { background: #fff; color: #000; border-color: #fff; }
+
+/* ---------- 出張精算 ---------- */
+.sc-new { display: block; width: 100%; margin-top: 18px; }
+.sc-link {
+  display: block; margin: 10px auto 0; min-height: 44px; padding: 0 12px;
+  background: none; border: 0; color: var(--accent); font-size: 15px; text-decoration: underline;
+}
+.sc-link.danger { color: var(--danger); margin-top: 18px; }
+.sc-done {
+  margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; font-weight: 700;
+  background: var(--panel); border: 2px solid var(--accent);
+}
+.sc-row { padding: 0; gap: 0; overflow: hidden; cursor: default; }
+.sc-open {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px;
+  text-align: left; background: none; border: 0; cursor: pointer;
+}
+.sc-edit {
+  align-self: stretch; min-width: 72px; padding: 0 14px; background: none; border: 0;
+  border-left: 1px solid var(--line); color: var(--accent); font-weight: 700; cursor: pointer;
+}
+.sc-box {
+  margin-top: 14px; padding: 14px 14px 16px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 14px;
+}
+.sc-box h2 { margin: 0 0 10px; font-size: 15px; color: var(--sub); }
+.sc-field { display: block; margin-top: 10px; }
+.sc-field:first-of-type { margin-top: 0; }
+.sc-label { display: block; margin-bottom: 4px; font-size: 14px; color: var(--sub); }
+.sc-field small, .sc-leg small { display: block; margin-top: 4px; font-size: 13px; font-weight: 400; color: var(--sub); }
+#shuccho input[type="text"], #shuccho input[type="date"], #shuccho input[type="number"], #shuccho select, #shuccho textarea {
+  width: 100%; min-height: 50px; padding: 8px 12px; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+}
+#shuccho textarea { min-height: 88px; resize: vertical; }
+.sc-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sc-two .sc-field { margin-top: 0; min-width: 0; }
+.sc-stop { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.sc-stop:first-child { margin-top: 0; }
+.sc-no {
+  flex: 0 0 28px; height: 28px; border-radius: 14px; background: var(--bar); color: var(--bar-text);
+  font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+}
+.sc-stop select { flex: 1; min-width: 0; }
+.sc-del { flex: 0 0 44px; height: 44px; border: 0; border-radius: 22px; background: none; color: var(--sub); font-size: 18px; }
+.sc-other { display: grid; gap: 8px; margin: 8px 0 0 36px; }
+.sc-leg { margin: 6px 0 0 36px; font-size: 15px; font-weight: 700; }
+.sc-leg.ask { padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; font-weight: 400; }
+.sc-km { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+#shuccho .sc-km input { max-width: 160px; }
+.sc-back { margin: 14px 0 0; font-size: 14px; color: var(--sub); }
+.sc-add {
+  display: block; width: 100%; margin-top: 12px; min-height: 48px; border-radius: 10px;
+  background: none; border: 1px dashed var(--line); color: var(--accent); font-weight: 700;
+}
+.sc-details { margin-top: 12px; font-size: 15px; }
+.sc-details summary { min-height: 40px; color: var(--sub); cursor: pointer; }
+.sc-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.sc-check input { width: 22px; height: 22px; flex: 0 0 22px; }
+.sc-sum p { margin: 4px 0; }
+.sc-sum .sc-total { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 18px; }
+.sc-total strong { font-size: 28px; font-variant-numeric: tabular-nums; }
+.sc-err { margin: 14px 4px 0; color: var(--danger); font-weight: 700; white-space: pre-line; }
+.sc-err:empty { display: none; }
+.sc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.sc-actions .primary { margin-top: 0; min-width: 0; }
+.sc-preview {
+  min-height: 56px; border-radius: 14px; background: var(--panel); border: 2px solid var(--accent);
+  color: var(--accent); font-size: 17px; font-weight: 700;
+}

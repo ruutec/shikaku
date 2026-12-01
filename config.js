@@ -6,7 +6,7 @@ window.APP_CONFIG = {
   tenantId: "a8ab9552-0568-4c7e-a442-5493f15e3f4e",
   // ホーム画面に並べるボタン。上から順に並ぶ。足すときは1行足して deploy.py
   //   外へ飛ぶだけ    … { icon: "絵文字", label: "名前", url: "https://…" }
-  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js に作る。今は shikaku・meisai・yukyu）
+  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho）
   //   給料明細のボタンは、その人の個人フォルダに明細がある時だけ出る
   //   個人フォルダのファイルを開く … { icon: "絵文字", label: "名前", personal: { folder: "フォルダ名", match: ["名前に含む語"] } }
   //     （当てはまるファイルのうち、名前がいちばん大きいもの＝新しい年度を開く。backup は除く。無い人には出ない）
@@ -21,6 +21,7 @@ window.APP_CONFIG = {
     { icon: "💴", label: "給料明細", view: "meisai" },
     { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
+    { icon: "🧳", label: "出張精算", view: "shuccho" },
     { icon: "📅", label: "シフト", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"] } },
     { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" } },
     { icon: "📘", label: "ハンドブック", url: "https://intec.link/handbook/" },
@@ -30,6 +31,8 @@ window.APP_CONFIG = {
   meisaiFolder: "給料明細",
   // 有給は、個人フォルダのこのフォルダにある json（月報集計ソフトが毎回書き出す）を読む。ある人にだけボタンが出る
   yukyuFolder: "有給管理表",
+  // 出張精算の選択肢（案件・行き先・区間の距離・手当の金額）。出した報告は、個人フォルダの「出張精算」に PDF で入る
+  shucchoMaster: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/02_出張精算/行き先リスト.json",
   // 資格証フォルダ（この下に 氏名フォルダ が並ぶ）
   folderUrl: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/03_資格/01_インテック",
   // 氏名フォルダの中で表示する場所。only があるフォルダは、名前にその語を含むファイルだけ出す

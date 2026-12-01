@@ -4,6 +4,7 @@ const CFG = window.APP_CONFIG;
 const PARAMS = new URLSearchParams(location.search);
 const LOCAL = PARAMS.has('local'); // 開発用：ログインせず、serve.py 経由で同期フォルダを読む
 const SCOPES = ['Files.Read.All'];
+const WRITE_SCOPES = ['Files.ReadWrite.All']; // 出張精算の保存の時だけ使う（本人が書ける場所にしか書けない）
 const FACE_LONG = 2000; // 保存する画像の長辺(px)
 const THUMB_LONG = 640;
 const EXTS = ['pdf', 'jpg', 'jpeg', 'png'];
@@ -80,15 +81,33 @@ const graph = {
     this.account = null;
   },
 
-  async token() {
+  async token(scopes = SCOPES) {
     if (!this.account) throw new NeedLogin();
     try {
-      const r = await this.msal.acquireTokenSilent({ scopes: SCOPES, account: this.account });
+      const r = await this.msal.acquireTokenSilent({ scopes, account: this.account });
       return r.accessToken;
     } catch (e) {
       if (e instanceof msal.InteractionRequiredAuthError) throw new NeedLogin();
       throw e;
     }
+  },
+
+  // 書き込み（出張精算の保存・取り消し）。409 は呼び出し側で見る
+  async send(method, path, body, type) {
+    const res = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${await this.token(WRITE_SCOPES)}`, ...(type ? { 'Content-Type': type } : {}) },
+      body,
+    });
+    if (res.status === 401) throw new NeedLogin();
+    if (res.status === 403) throw new Error('保存する権限がありません');
+    if (!res.ok && res.status !== 409) throw new Error(`Graph ${res.status}`);
+    return res;
+  },
+
+  // ログインした人の氏名（書類に出す用。姓と名の間の空白はそのまま）
+  fullName() {
+    return (this.account && this.account.name) || this.person();
   },
 
   async get(path) {
@@ -143,16 +162,67 @@ const graph = {
   },
 
   // 個人フォルダ（番号_氏名）の中の sub フォルダにあるファイル。無ければ null
-  async personalFiles(person, sub) {
+  // 個人フォルダ（番号_氏名）の場所。無ければ null
+  async personalDir(person) {
     const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
       .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
     const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
     if (!base) return null;
-    const root = `/drives/${base.parentReference.driveId}/items/${base.id}`;
+    const drive = `/drives/${base.parentReference.driveId}`;
+    const root = `${drive}/items/${base.id}`;
     const dirs = await this.get(`${root}/children?$top=200&$select=id,name,folder`);
     this.people = dirs ? dirs.value.filter((d) => d.folder).map((d) => d.name.replace(/^\d+_/, '')) : [];
     const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
-    if (!own) return null;
+    return own ? { drive, root, own, path: `${root}:/${encodeURIComponent(own.name)}` } : null;
+  },
+
+  // 出張精算：個人フォルダの有無・選択肢の一覧・出した報告
+  async shucchoInit(person) {
+    const dir = await this.personalDir(person);
+    if (!dir) return { ok: false };
+    let master = null;
+    if (CFG.shucchoMaster) {
+      const b64 = btoa(unescape(encodeURIComponent(CFG.shucchoMaster)))
+        .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+      const item = await this.get(`/shares/u!${b64}/driveItem`);
+      if (item && item['@microsoft.graph.downloadUrl']) master = await (await fetch(item['@microsoft.graph.downloadUrl'])).json();
+    }
+    const list = () => this.get(`${dir.path}/${encodeURIComponent(SHUCCHO_DIR)}:/children?$top=200`);
+    const page = await list();
+    const files = page ? page.value.filter((it) => it.file).map((it) => ({
+      id: it.id, name: it.name,
+      // ダウンロード用のアドレスは時間で切れるので、開くたびに取り直す
+      data: async () => {
+        const fresh = (((await list()) || {}).value || []).find((f) => f.id === it.id);
+        if (!fresh) throw new Error('ファイルが見つかりません');
+        return (await fetch(fresh['@microsoft.graph.downloadUrl'])).arrayBuffer();
+      },
+    })) : [];
+    return { ok: true, master, files };
+  },
+
+  async shucchoSave(person, name, blob, replace) {
+    const dir = await this.personalDir(person);
+    if (!dir) throw new Error('個人フォルダが見つかりません');
+    // 「出張精算」フォルダが無ければ作る（もうあれば 409 が返るだけ）
+    await this.send('POST', `${dir.drive}/items/${dir.own.id}/children`,
+      JSON.stringify({ name: SHUCCHO_DIR, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }), 'application/json');
+    const res = await this.send('PUT',
+      `${dir.path}/${encodeURIComponent(SHUCCHO_DIR)}/${encodeURIComponent(name)}:/content?@microsoft.graph.conflictBehavior=${replace ? 'replace' : 'fail'}`,
+      blob, 'application/pdf');
+    if (res.status === 409) throw new Error('同じ名前の報告がもうあります');
+  },
+
+  async shucchoDelete(person, file) {
+    const dir = await this.personalDir(person);
+    if (!dir) throw new Error('個人フォルダが見つかりません');
+    await this.send('DELETE', `${dir.drive}/items/${file.id}`);
+  },
+
+  async personalFiles(person, sub) {
+    const found = await this.personalDir(person);
+    if (!found) return null;
+    const { root, own } = found;
     const page = await this.get(`${root}:/${encodeURIComponent(own.name)}/${encodeURIComponent(sub)}:/children?$top=200`);
     // directUrl はファイルそのもののアドレス（Excel などのアプリに渡す用）
     const dir = `${CFG.personalUrl}/${own.name}/${sub}`;
@@ -210,6 +280,32 @@ const graph = {
 const local = {
   async person() {
     return (await (await fetch('_local/person')).json()).name;
+  },
+  fullName() {
+    return this.person();
+  },
+  // 出張精算（確認用：保存先は serve.py が _dev\保存テスト に振り替える）
+  async shucchoInit(person) {
+    const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(SHUCCHO_DIR)}`;
+    const files = await (await fetch(`_local/list?${q}`)).json();
+    const at = decodeURI(CFG.shucchoMaster || '').split('Shared Documents/').pop();
+    const cut = at.lastIndexOf('/');
+    const res = await fetch(`_local/file?root=doc&path=${encodeURIComponent(at.slice(0, cut))}&name=${encodeURIComponent(at.slice(cut + 1))}`);
+    return {
+      ok: true,
+      master: res.ok ? await res.json() : null,
+      files: files.map((f) => ({ id: f.name, name: f.name, data: async () => (await fetch(`_local/file?${q}&name=${encodeURIComponent(f.name)}`)).arrayBuffer() })),
+    };
+  },
+  async shucchoSave(person, name, blob) {
+    const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(SHUCCHO_DIR)}`;
+    const res = await fetch(`_local/save?${q}&name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
+    if (!res.ok) throw new Error(`保存 ${res.status}`);
+  },
+  async shucchoDelete(person, file) {
+    const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(SHUCCHO_DIR)}`;
+    const res = await fetch(`_local/delete?${q}&name=${encodeURIComponent(file.name)}`, { method: 'POST' });
+    if (!res.ok) throw new Error(`削除 ${res.status}`);
   },
   async list(person) {
     const out = [];
@@ -370,7 +466,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -382,6 +478,7 @@ function applyView() {
   const isDocs = ui.view.startsWith('docs:');
   $('docs').hidden = ui.gate || !isDocs;
   if (isDocs && tile) renderDocs(tile.label);
+  shucchoApply();
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
@@ -409,6 +506,7 @@ function renderTiles() {
   for (const t of CFG.tiles || []) {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
+    if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
     if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
     const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
     const link = isFile && links[t.label];
@@ -993,6 +1091,11 @@ async function refresh() {
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
+  try {
+    await syncShuccho(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
   updatePreview();
 }
 
@@ -1112,6 +1215,7 @@ async function main() {
     if (!confirm('ログアウトして、この端末に保存した資格証を消します。よろしいですか？')) return;
     await graph.logout();
     await clearSaved();
+    localStorage.removeItem(SHUCCHO_DRAFT);
     sessionStorage.removeItem(PREVIEW_KEY);
     location.reload();
   });
@@ -1128,6 +1232,7 @@ async function main() {
   links = (await store.get('meta', 'links')) || {};
   docs = (await store.get('meta', 'docs')) || {};
   yukyu = (await store.get('meta', 'yukyu')) || null;
+  shucchoRestore(await store.get('meta', 'shuccho'));
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
