@@ -141,7 +141,7 @@ function renderCalendar() {
   CAL_WEEK.forEach((w, i) => grid.append(el('div', { class: `cal-week w${i}` }, w)));
   const first = new Date(cal.y, cal.m - 1, 1).getDay();
   const last = new Date(cal.y, cal.m, 0).getDate();
-  for (let i = 0; i < first; i++) grid.append(el('div', { class: 'cal-cell empty' }));
+  for (let i = 0; i < first; i++) grid.append(el('div', { class: 'cal-cell blank' }));
   const counts = {};
   for (let d = 1; d <= last; d++) {
     const day = data.days[d] || { code: '' };

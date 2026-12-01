@@ -25,6 +25,7 @@ window.APP_CONFIG = {
     { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
     { icon: "🗓️", label: "会社カレンダー", sharedDoc: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/01_社内規定・マニュアル", match: ["会社カレンダー"] } },
+    { icon: "📆", label: "自分の予定", view: "calendar" },
     { icon: "🧳", label: "出張精算", view: "shuccho" },
     { icon: "📅", label: "シフト", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"] } },
     { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" } },

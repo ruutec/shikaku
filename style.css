@@ -278,7 +278,7 @@ main[hidden] { display: none; }
   min-height: 62px; padding: 5px 1px; border-radius: 10px; border: 2px solid transparent;
   background: var(--panel); color: var(--text); overflow: hidden;
 }
-.cal-cell.empty { background: none; }
+.cal-cell.blank { background: none; }
 .cal-day { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--sub); }
 .cal-cell.w0 .cal-day { color: var(--danger); }
 .cal-cell.w6 .cal-day { color: var(--accent); }
