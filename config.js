@@ -6,7 +6,7 @@ window.APP_CONFIG = {
   tenantId: "a8ab9552-0568-4c7e-a442-5493f15e3f4e",
   // ホーム画面に並べるボタン。上から順に並ぶ。足すときは1行足して deploy.py
   //   外へ飛ぶだけ    … { icon: "絵文字", label: "名前", url: "https://…" }
-  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho）
+  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho・calendar）
   //   給料明細のボタンは、その人の個人フォルダに明細がある時だけ出る
   //   個人フォルダのファイルを開く … { icon: "絵文字", label: "名前", personal: { folder: "フォルダ名", match: ["名前に含む語"] } }
   //     （当てはまるファイルのうち、名前がいちばん大きいもの＝新しい年度を開く。backup は除く。無い人には出ない）
@@ -15,12 +15,16 @@ window.APP_CONFIG = {
   //   みんなで使うファイルを開く … { icon: "絵文字", label: "名前", shared: { folder: "SharePoint のフォルダのアドレス", match: ["名前に含む語"] } }
   //     （選び方は上と同じ。スマホでは Excel アプリで、入力できる形で開く。
   //       mode: "view" を足すと「見るだけ」で開くよう頼むが、Android の Excel では効かず入力できた＝あてにしない）
+  //   みんなで使う書類をアプリの中で開く … { icon: "絵文字", label: "名前", sharedDoc: { folder: "SharePoint のフォルダのアドレス", match: ["名前に含む語"] } }
+  //     （PDF・画像のうち、名前がいちばん大きいもの＝新しい年度を開く。端末には保存しない）
+  //   自分のシフトを月のカレンダーで見る画面（calendar.js・作ってあるが出していない）… { icon: "🗓️", label: "自分の予定", view: "calendar" }
   //   sub: "小さい説明" を足すと、名前の下に出る
   tiles: [
     { icon: "🪪", label: "資格証", view: "shikaku" },
     { icon: "💴", label: "給料明細", view: "meisai" },
     { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
+    { icon: "🗓️", label: "会社カレンダー", sharedDoc: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/01_社内規定・マニュアル", match: ["会社カレンダー"] } },
     { icon: "🧳", label: "出張精算", view: "shuccho" },
     { icon: "📅", label: "シフト", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"] } },
     { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" } },

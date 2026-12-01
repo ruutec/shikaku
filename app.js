@@ -494,7 +494,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -507,6 +507,7 @@ function applyView() {
   $('docs').hidden = ui.gate || !isDocs;
   if (isDocs && tile) renderDocs(tile.label);
   shucchoApply();
+  calApply();
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
@@ -516,6 +517,8 @@ function applyView() {
   }
   const count = $('tileSub-shikaku');
   if (count) count.textContent = items.length ? `${items.length}件` : '';
+  const todayText = $('tileSub-calendar');
+  if (todayText) todayText.textContent = calTodayText();
   const left = $('tileSub-yukyu');
   if (left) left.textContent = yukyu ? `残り${yukyu.balance}日` : '';
 }
@@ -536,6 +539,7 @@ function renderTiles() {
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
     if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
     if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
+    if (t.sharedDoc && !sdocs[t.label]) continue; // その書類が無い（見られない）人には出さない
     const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
     const link = isFile && links[t.label];
     if (isFile && !link) continue; // そのファイルが無い（見られない）人には出さない
@@ -554,6 +558,9 @@ function renderTiles() {
       } else {
         el.addEventListener('click', () => openInBrowser(link));
       }
+    } else if (t.sharedDoc) {
+      el.dataset.sdoc = t.label;
+      el.addEventListener('click', () => openSharedDoc(t, el.querySelector('small')));
     } else {
       el.dataset.view = viewOf(t);
       el.addEventListener('click', () => showView(viewOf(t), true));
@@ -874,6 +881,52 @@ async function syncLinks(source) {
   applyView();
 }
 
+// ---------- みんなで使う書類をアプリの中で開くボタン（会社カレンダーなど） ----------
+// config.js の tiles で sharedDoc: { folder, match } を持つボタン。当てはまる PDF・画像のうち名前がいちばん大きいもの（新しい年度）を、
+// 押した時に取りに行ってアプリの中で開く。端末には保存しない
+let sdocs = {};
+
+function pickSharedDoc(files, rule) {
+  return files && pickFile(files.filter((f) => EXTS.includes(f.name.split('.').pop().toLowerCase())), rule);
+}
+
+async function syncSharedDocs(source) {
+  const next = {};
+  for (const t of CFG.tiles || []) {
+    if (!t.sharedDoc) continue;
+    const f = pickSharedDoc(await source.sharedFiles(t.sharedDoc.folder), t.sharedDoc);
+    if (f) next[t.label] = { name: f.name };
+  }
+  sdocs = next;
+  await store.put('meta', sdocs, 'sdocs');
+  renderTiles();
+  applyView();
+}
+
+let sdocBusy = false;
+async function openSharedDoc(t, small) {
+  if (sdocBusy) return;
+  if (!navigator.onLine) {
+    small.textContent = '電波のあるところで開けます';
+    return;
+  }
+  sdocBusy = true;
+  small.textContent = '読み込み中…';
+  try {
+    const f = pickSharedDoc(await (LOCAL ? local : graph).sharedFiles(t.sharedDoc.folder), t.sharedDoc);
+    if (!f) throw new Error('ファイルが見つかりません');
+    const buf = await (await fetch(f['@microsoft.graph.downloadUrl'] || f.webUrl)).arrayBuffer();
+    const { faces } = await renderFaces(buf, f.name.split('.').pop().toLowerCase());
+    small.textContent = t.sub || '';
+    await openViewer({ title: t.label, pages: faces.length, blobs: faces });
+  } catch (e) {
+    console.error(e);
+    small.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
+  } finally {
+    sdocBusy = false;
+  }
+}
+
 // ---------- 確認用：ほかの人の画面を見る ----------
 // 個人フォルダが2つ以上見える人（所有者など）にだけメニューに出る。
 // 読めるのはログインした人が SharePoint で見られる範囲だけなので、権限のない人が使っても他人の明細は出ない。
@@ -1120,7 +1173,17 @@ async function refresh() {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
   try {
+    await syncSharedDocs(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
+  try {
     await syncShuccho(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
+  try {
+    await syncCalendar(LOCAL ? local : graph);
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
@@ -1259,8 +1322,10 @@ async function main() {
   ui.person = (await store.get('meta', 'person')) || '';
   links = (await store.get('meta', 'links')) || {};
   docs = (await store.get('meta', 'docs')) || {};
+  sdocs = (await store.get('meta', 'sdocs')) || {};
   yukyu = (await store.get('meta', 'yukyu')) || null;
   shucchoRestore(await store.get('meta', 'shuccho'), await store.get('meta', 'shucchoShift'));
+  calRestore(await store.get('meta', 'calendar'));
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
