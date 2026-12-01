@@ -326,6 +326,7 @@ function el(tag, props, ...children) {
 
 // applyView から呼ばれる。出している画面が変わった時だけ作り直す（入力中に作り直すと打っている字が飛ぶ）
 function shucchoApply() {
+  if (ui.view === 'shuccho' && history.state && history.state.viewer) return; // PDF を開いている間は、下の画面を作り直さない
   const mode = ui.view !== 'shuccho' || ui.gate ? null : (history.state && history.state.form ? 'form' : 'list');
   if (mode === shuccho.mode) return;
   shuccho.mode = mode;

@@ -201,6 +201,82 @@ const graph = {
     return { ok: true, master, files };
   },
 
+  // ---- 現場フォルダ（読むだけ）
+  async driveBase() {
+    if (!this.drive) {
+      const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
+        .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+      const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+      if (!base) throw new Error('ドキュメントの場所が開けません');
+      this.drive = `/drives/${base.parentReference.driveId}`;
+    }
+    return this.drive;
+  },
+
+  // 略称とフォルダの対応表。読めなければ null
+  async genbaMap() {
+    if (!CFG.genbaMap) return null;
+    const b64 = btoa(unescape(encodeURIComponent(CFG.genbaMap)))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const item = await this.get(`/shares/u!${b64}/driveItem`);
+    return item && item['@microsoft.graph.downloadUrl'] ? (await fetch(item['@microsoft.graph.downloadUrl'])).json() : null;
+  },
+
+  // 対応表の場所からフォルダを探す。完工などへ移っていれば同じ名前で探し直す
+  async genbaResolve(site) {
+    const d = await this.driveBase();
+    const seg = (p) => p.split('/').map(encodeURIComponent).join('/');
+    for (const p of genbaPaths(site.path)) {
+      const it = await this.get(`${d}/root:/${seg(p)}?$select=id,name,folder`);
+      if (it && it.folder) return { id: it.id, name: it.name };
+    }
+    const name = site.path.split('/').pop();
+    const found = await this.get(`${d}/root/search(q='${encodeURIComponent(name.replace(/'/g, "''"))}')?$select=id,name,folder&$top=25`);
+    const hit = found && found.value.find((v) => v.folder && v.name === name);
+    if (!hit) throw new Error('フォルダが見つかりません');
+    return { id: hit.id, name: hit.name };
+  },
+
+  async genbaList(id) {
+    const d = await this.driveBase();
+    const out = [];
+    let url = `${d}/items/${id}/children?$top=200&$select=id,name,folder,file,size,webUrl,parentReference&$expand=thumbnails($select=small)`;
+    while (url) {
+      const page = await this.get(url);
+      if (!page) throw new Error('フォルダが開けません');
+      for (const it of page.value) {
+        const dir = decodeURIComponent(((it.parentReference && it.parentReference.path) || '').split('root:')[1] || '');
+        const image = /\.(jpe?g|png|gif|webp|bmp)$/i.test(it.name);
+        out.push({
+          id: it.id, name: it.name, folder: !!it.folder, count: it.folder ? it.folder.childCount : null, size: it.size, webUrl: it.webUrl,
+          direct: encodeURI(`${CFG.genbaRoot}${dir}/${it.name}`),
+          thumb: image && it.thumbnails && it.thumbnails[0] && it.thumbnails[0].small ? it.thumbnails[0].small.url : '',
+        });
+      }
+      url = page['@odata.nextLink'] ? page['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '') : null;
+    }
+    return out;
+  },
+
+  async genbaData(item) {
+    const d = await this.driveBase();
+    const it = await this.get(`${d}/items/${item.id}`);
+    if (!it || !it['@microsoft.graph.downloadUrl']) throw new Error('ファイルが開けません');
+    return (await fetch(it['@microsoft.graph.downloadUrl'])).arrayBuffer();
+  },
+
+  // 写真は、通信を抑えるために長辺2000pxに縮めたものを取る（取れなければ元のまま）
+  async genbaImage(item) {
+    const d = await this.driveBase();
+    try {
+      const t = await this.get(`${d}/items/${item.id}/thumbnails/0?$select=c2000x2000`);
+      if (t && t.c2000x2000 && t.c2000x2000.url) return await (await fetch(t.c2000x2000.url)).arrayBuffer();
+    } catch (e) {
+      if (e instanceof NeedLogin) throw e;
+    }
+    return this.genbaData(item);
+  },
+
   // シフト表の1か月ぶん（2行目〜67行目・A〜AO列。下のほうは現場の一覧）の値。読めなければ null
   async shiftMonth(month) {
     const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
@@ -320,6 +396,33 @@ const local = {
   async shiftMonth(month) {
     const res = await fetch(`_local/shift?month=${month}`);
     return res.ok ? res.json() : null;
+  },
+  // 現場フォルダ（確認用：同期フォルダをそのまま読む。id はドキュメントの一番上からの場所）
+  async genbaMap() {
+    const at = decodeURI(CFG.genbaMap || '').split('Shared Documents/').pop();
+    const cut = at.lastIndexOf('/');
+    const res = await fetch(`_local/file?root=doc&path=${encodeURIComponent(at.slice(0, cut))}&name=${encodeURIComponent(at.slice(cut + 1))}`);
+    return res.ok ? res.json() : null;
+  },
+  async genbaResolve(site) {
+    for (const p of genbaPaths(site.path)) {
+      if ((await fetch(`_local/tree?path=${encodeURIComponent(p)}`)).ok) return { id: p, name: p.split('/').pop() };
+    }
+    throw new Error('フォルダが見つかりません');
+  },
+  async genbaList(id) {
+    const res = await fetch(`_local/tree?path=${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error('フォルダが開けません');
+    return (await res.json()).map((f) => ({
+      id: `${id}/${f.name}`, name: f.name, folder: f.folder, count: f.count, size: f.size, thumb: '',
+      webUrl: `_local/file?root=doc&path=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`,
+    }));
+  },
+  async genbaData(item) {
+    return (await fetch(item.webUrl)).arrayBuffer();
+  },
+  async genbaImage(item) {
+    return this.genbaData(item);
   },
   async shiftClients() {
     const res = await fetch('_local/shift?month=DATA');
@@ -494,7 +597,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar', genba: 'genba' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -508,6 +611,7 @@ function applyView() {
   if (isDocs && tile) renderDocs(tile.label);
   shucchoApply();
   calApply();
+  genbaApply();
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
@@ -519,6 +623,8 @@ function applyView() {
   if (count) count.textContent = items.length ? `${items.length}件` : '';
   const todayText = $('tileSub-calendar');
   if (todayText) todayText.textContent = calTodayText();
+  const todaySite = $('tileSub-genba');
+  if (todaySite) todaySite.textContent = genbaTodayText();
   const left = $('tileSub-yukyu');
   if (left) left.textContent = yukyu ? `残り${yukyu.balance}日` : '';
 }
@@ -540,6 +646,7 @@ function renderTiles() {
     if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
     if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
     if (t.sharedDoc && !sdocs[t.label]) continue; // その書類が無い（見られない）人には出さない
+    if (t.view === 'genba' && !Object.keys(genbaSites()).length) continue; // 対応表を読めない人には出さない
     const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
     const link = isFile && links[t.label];
     if (isFile && !link) continue; // そのファイルが無い（見られない）人には出さない
@@ -1069,41 +1176,75 @@ const pointers = new Map();
 let gesture = null;
 let lastTap = 0;
 
+// item は { title, pages } と、中身の出どころ（どれか1つ）
+//   blobs: [画像…]            … もう手元にある（給料明細など）
+//   load: (ページ) => 画像     … 開く時に取りに行く（現場フォルダの図面・写真）。close: 閉じる時の後始末、titleOf: ページごとの題名、start: 最初のページ
+//   どちらも無ければ、端末に保存した資格証（id で引く）
 async function openViewer(item) {
   view.item = item;
   $('viewerTitle').textContent = item.title;
   $('viewer').hidden = false;
   history.pushState({ viewer: true }, '');
-  await showFace(0);
+  try {
+    await showFace(item.start || 0, true);
+  } catch (e) {
+    closeViewer();
+    throw e;
+  }
 }
 
 function closeViewer(fromPop) {
   if ($('viewer').hidden) return;
   $('viewer').hidden = true;
+  if (view.item && view.item.close) view.item.close();
   if (view.url) URL.revokeObjectURL(view.url);
   view.url = null;
   $('face').removeAttribute('src');
   if (!fromPop) history.back();
 }
 
-async function showFace(page) {
+let faceTurn = 0;
+async function showFace(page, first) {
   const item = view.item;
+  const turn = ++faceTurn;
   view.page = (page + item.pages) % item.pages;
-  const blob = item.blobs ? item.blobs[view.page] : await store.get('faces', `${item.id}#${view.page}`);
+  const nav = $('faceNav');
+  nav.textContent = '';
+  if (item.pages > 8) { // ページの多い図面・写真は、前・次で送る
+    const step = (label, to) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.addEventListener('click', () => showFace(to));
+      return b;
+    };
+    const now = document.createElement('span');
+    now.className = 'face-count';
+    now.textContent = `${view.page + 1} / ${item.pages}`;
+    nav.append(step('‹ 前', view.page - 1), now, step('次 ›', view.page + 1));
+  } else if (item.pages > 1) {
+    for (let i = 0; i < item.pages; i++) {
+      const b = document.createElement('button');
+      b.textContent = item.pages === 2 && !item.blobs && !item.load ? ['表', '裏'][i] : `${i + 1}`;
+      b.setAttribute('aria-current', String(i === view.page));
+      b.addEventListener('click', () => showFace(i));
+      nav.append(b);
+    }
+  }
+  if (item.titleOf) $('viewerTitle').textContent = item.titleOf(view.page);
+  let blob;
+  try {
+    blob = item.load ? await item.load(view.page)
+      : item.blobs ? item.blobs[view.page] : await store.get('faces', `${item.id}#${view.page}`);
+  } catch (e) {
+    if (first) throw e;
+    console.error(e);
+    return;
+  }
+  if (turn !== faceTurn || view.item !== item || $('viewer').hidden) return; // 取りに行っている間に、別のページへ送った・閉じた
   if (view.url) URL.revokeObjectURL(view.url);
   view.url = URL.createObjectURL(blob);
   $('face').src = view.url;
   setTransform(1, 0, 0);
-  const nav = $('faceNav');
-  nav.textContent = '';
-  if (item.pages < 2) return;
-  for (let i = 0; i < item.pages; i++) {
-    const b = document.createElement('button');
-    b.textContent = item.pages === 2 && !item.blobs ? ['表', '裏'][i] : `${i + 1}`;
-    b.setAttribute('aria-current', String(i === view.page));
-    b.addEventListener('click', () => showFace(i));
-    nav.append(b);
-  }
 }
 
 function setTransform(scale, tx, ty) {
@@ -1260,6 +1401,11 @@ async function refresh() {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
   try {
+    await syncGenba(LOCAL ? local : graph);
+  } catch (e) {
+    if (!(e instanceof NeedLogin)) console.error(e);
+  }
+  try {
     await syncCalendar(LOCAL ? local : graph);
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
@@ -1403,6 +1549,7 @@ async function main() {
   yukyu = (await store.get('meta', 'yukyu')) || null;
   shucchoRestore(await store.get('meta', 'shuccho'), await store.get('meta', 'shucchoShift'));
   calRestore(await store.get('meta', 'calendar'));
+  genbaRestore(await store.get('meta', 'genba'));
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）
