@@ -17,18 +17,18 @@ window.APP_CONFIG = {
   //       mode: "view" を足すと「見るだけ」で開くよう頼むが、Android の Excel では効かず入力できた＝あてにしない）
   //   みんなで使う書類をアプリの中で開く … { icon: "絵文字", label: "名前", sharedDoc: { folder: "SharePoint のフォルダのアドレス", match: ["名前に含む語"] } }
   //     （PDF・画像のうち、名前がいちばん大きいもの＝新しい年度を開く。端末には保存しない）
-  //   自分のシフトを月のカレンダーで見る画面（calendar.js・作ってあるが出していない）… { icon: "🗓️", label: "自分の予定", view: "calendar" }
   //   sub: "小さい説明" を足すと、名前の下に出る
+  //   lock: true を足すと、中身を開く前にスマホの指紋・顔・暗証番号で確かめる（給料明細と、書類を一覧で出すボタンで効く）
   tiles: [
     { icon: "🪪", label: "資格証", view: "shikaku" },
-    { icon: "💴", label: "給料明細", view: "meisai" },
+    { icon: "💴", label: "給料明細", view: "meisai", lock: true },
     { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
     { icon: "🗓️", label: "会社カレンダー", sharedDoc: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/01_社内規定・マニュアル", match: ["会社カレンダー"] } },
     { icon: "📆", label: "自分の予定", view: "calendar" },
     { icon: "🧳", label: "出張精算", view: "shuccho" },
     { icon: "📅", label: "シフト", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"] } },
-    { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" } },
+    { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" }, lock: true },
     { icon: "📘", label: "ハンドブック", url: "https://intec.link/handbook/" },
   ],
   // 個人フォルダ（この下に 番号_氏名 が並ぶ）。給料明細は、その中の meisaiFolder を読む

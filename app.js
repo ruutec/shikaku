@@ -623,6 +623,75 @@ async function renderList() {
   return items.length;
 }
 
+// ---------- 鍵：スマホ本体の指紋・顔・暗証番号で確かめてから開く ----------
+// config.js の tiles で lock: true を付けたボタンの書類（給料明細・健康診断）は、中身を開く前に本人確認をする。
+// スマホに「この端末だけの合い鍵」（パスキー）を1つ作っておき、開くたびに端末の指紋・顔・暗証番号でそれを使えるか確かめる。
+// 一度通ったら LOCK_MINUTES 分はそのまま開ける。アプリの画面にかける鍵で、端末のロックを通せる人は開けられる。
+const LOCK_KEY = 'lockCred';
+const LOCK_MINUTES = 3;
+let lockOkAt = 0;
+let lockBusy = false;
+let lockMiss = 0;
+
+const lockRandom = (n) => crypto.getRandomValues(new Uint8Array(n));
+const lockToText = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const lockToBytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+const tileLocked = (view) => !!((CFG.tiles || []).find((t) => viewOf(t) === view) || {}).lock;
+
+async function lockAvailable() {
+  try {
+    return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  } catch { return false; }
+}
+
+async function lockCreate() {
+  const who = (graph.account && graph.account.username) || ui.person || 'user';
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      rp: { name: APP_NAME },
+      user: { id: lockRandom(16), name: who, displayName: `${APP_NAME}（書類を開く時の確認）` },
+      challenge: lockRandom(32),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+      timeout: 60000,
+    },
+  });
+  localStorage.setItem(LOCK_KEY, lockToText(cred.rawId));
+}
+
+// needed が true の時だけ確かめる。通れば true。state は結果を出す場所
+async function unlock(needed, state) {
+  if (!needed || Date.now() - lockOkAt < LOCK_MINUTES * 60000) return true;
+  if (lockBusy) return false;
+  if (!(await lockAvailable())) return true; // 指紋・顔・暗証番号が設定されていない端末では確かめようがない
+  lockBusy = true;
+  try {
+    const saved = localStorage.getItem(LOCK_KEY);
+    if (!saved || lockMiss >= 2) await lockCreate(); // 初回と、合い鍵が端末から消えていた時は作り直す（作る時も本人確認が要る）
+    else {
+      await navigator.credentials.get({
+        publicKey: {
+          challenge: lockRandom(32),
+          allowCredentials: [{ type: 'public-key', id: lockToBytes(saved), transports: ['internal'] }],
+          userVerification: 'required',
+          timeout: 60000,
+        },
+      });
+    }
+    lockOkAt = Date.now();
+    lockMiss = 0;
+    return true;
+  } catch (e) {
+    console.warn('lock', e && e.name);
+    if (e && e.name !== 'NotAllowedError' && !localStorage.getItem(LOCK_KEY)) return true; // この端末では合い鍵を作れない
+    lockMiss++;
+    if (state) state.textContent = '本人の確認ができませんでした';
+    return false;
+  } finally {
+    lockBusy = false;
+  }
+}
+
 // ---------- 給料明細 ----------
 // 端末には一覧（ファイル名）だけ覚える。中身は開くたびに取りに行き、保存しない
 let meisai = [];
@@ -696,12 +765,13 @@ async function openMeisai(f, state) {
     state.textContent = '電波のあるところで開けます';
     return;
   }
+  if (!(await unlock(tileLocked('meisai'), state))) return;
   meisaiBusy = true;
   state.textContent = '読み込み中…';
   try {
     const { faces } = await renderFaces(await f.data(), 'pdf');
     state.textContent = '';
-    await openViewer({ title: `${f.year ? `R${f.year}年` : ''}${f.title}`, pages: faces.length, blobs: faces });
+    await openViewer({ title: `${f.year ? `R${f.year}年` : ''}${f.title}`, pages: faces.length, blobs: faces, locked: tileLocked('meisai') });
   } catch (e) {
     console.error(e);
     state.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
@@ -761,12 +831,14 @@ async function openDoc(f, state) {
     state.textContent = '電波のあるところで開けます';
     return;
   }
+  const locked = tileLocked(ui.view);
+  if (!(await unlock(locked, state))) return;
   docBusy = true;
   state.textContent = '読み込み中…';
   try {
     const { faces } = await renderFaces(await f.data(), f.name.split('.').pop().toLowerCase());
     state.textContent = '';
-    await openViewer({ title: titleOf(f.name), pages: faces.length, blobs: faces });
+    await openViewer({ title: titleOf(f.name), pages: faces.length, blobs: faces, locked });
   } catch (e) {
     console.error(e);
     state.textContent = e instanceof NeedLogin ? 'ログインし直してください' : '開けませんでした';
@@ -1113,6 +1185,10 @@ function initViewer() {
     zoomAt(p.x, p.y, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2));
   }, { passive: false });
   $('viewerClose').addEventListener('click', () => closeViewer());
+  // 鍵のかかった書類を開いたままアプリを離れたら、閉じておく（戻ってきた人にそのまま見えないように）
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && view.item && view.item.locked) closeViewer();
+  });
   window.addEventListener('popstate', () => closeViewer(true));
   window.addEventListener('keydown', (e) => {
     if ($('viewer').hidden) return;
@@ -1306,7 +1382,7 @@ async function main() {
     if (!confirm('ログアウトして、この端末に保存した資格証を消します。よろしいですか？')) return;
     await graph.logout();
     await clearSaved();
-    [SHUCCHO_DRAFT, SHUCCHO_HISTORY, SHUCCHO_HIDE].forEach((k) => localStorage.removeItem(k));
+    [SHUCCHO_DRAFT, SHUCCHO_HISTORY, SHUCCHO_HIDE, LOCK_KEY].forEach((k) => localStorage.removeItem(k));
     sessionStorage.removeItem(PREVIEW_KEY);
     location.reload();
   });
