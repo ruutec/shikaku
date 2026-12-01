@@ -237,6 +237,36 @@ const graph = {
     return { id: hit.id, name: hit.name };
   },
 
+  // 案件フォルダの一覧（今期・前期の 期\工種 の直下と、その中の 見積中・工芸大学・完工・未受注）
+  async genbaIndex() {
+    const d = await this.driveBase();
+    const seg = (p) => p.split('/').map(encodeURIComponent).join('/');
+    const folders = async (path) => {
+      const out = [];
+      let url = `${d}/root${path ? `:/${seg(path)}:` : ''}/children?$top=200&$select=id,name,folder`;
+      while (url) {
+        const page = await this.get(url);
+        if (!page) break;
+        out.push(...page.value.filter((v) => v.folder));
+        url = page['@odata.nextLink'] ? page['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '') : null;
+      }
+      return out;
+    };
+    const found = [];
+    const terms = (await folders('')).filter((f) => /^01_第\d+期/.test(f.name));
+    await Promise.all(terms.map(async (term) => {
+      await Promise.all((await folders(term.name)).map(async (kind) => {
+        const base = `${term.name}/${kind.name}`;
+        const level = await folders(base);
+        found.push(...level.filter((f) => GENBA_CASE.test(f.name)));
+        await Promise.all(level.filter((f) => !GENBA_CASE.test(f.name)).map(async (box) => {
+          found.push(...(await folders(`${base}/${box.name}`)).filter((f) => GENBA_CASE.test(f.name)));
+        }));
+      }));
+    }));
+    return found.map((f) => ({ id: f.id, name: f.name }));
+  },
+
   async genbaList(id) {
     const d = await this.driveBase();
     const out = [];
@@ -409,6 +439,10 @@ const local = {
       if ((await fetch(`_local/tree?path=${encodeURIComponent(p)}`)).ok) return { id: p, name: p.split('/').pop() };
     }
     throw new Error('フォルダが見つかりません');
+  },
+  async genbaIndex() {
+    const res = await fetch('_local/cases');
+    return res.ok ? res.json() : [];
   },
   async genbaList(id) {
     const res = await fetch(`_local/tree?path=${encodeURIComponent(id)}`);
@@ -646,7 +680,7 @@ function renderTiles() {
     if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
     if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
     if (t.sharedDoc && !sdocs[t.label]) continue; // その書類が無い（見られない）人には出さない
-    if (t.view === 'genba' && !Object.keys(genbaSites()).length) continue; // 対応表を読めない人には出さない
+    if (t.view === 'genba' && !Object.keys(genbaSites()).length && !Object.keys(genba.index).length) continue; // 現場フォルダを読めない人には出さない
     const isFile = !!(t.personal || t.shared); // ファイルを開くボタン
     const link = isFile && links[t.label];
     if (isFile && !link) continue; // そのファイルが無い（見られない）人には出さない
@@ -1549,7 +1583,7 @@ async function main() {
   yukyu = (await store.get('meta', 'yukyu')) || null;
   shucchoRestore(await store.get('meta', 'shuccho'), await store.get('meta', 'shucchoShift'));
   calRestore(await store.get('meta', 'calendar'));
-  genbaRestore(await store.get('meta', 'genba'));
+  genbaRestore(await store.get('meta', 'genba'), await store.get('meta', 'genbaIndex'));
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）

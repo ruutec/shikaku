@@ -9,13 +9,49 @@ const GENBA_LONG = 3200; // 図面を拡大して読めるよう、資格証よ�
 const GENBA_BIG = 60 * 1024 * 1024; // これより大きい PDF はアプリの中で開かない
 const GENBA_IMAGES = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
 
+const GENBA_CASE = /^[(\[（［].+?[)\]）］]\d{6}_/; // 案件フォルダの頭：(相市)260423_ ・ [メル]260113_
+const GENBA_INDEX_HOURS = 6; // 案件フォルダの一覧を取り直す間隔
+
 const genba = {
   map: null,
+  index: {}, // 案件フォルダの一覧（そろえた名前 → { id, name }）。シフト表の現場名と同じ名前のフォルダを自動でつなぐため
+  indexAt: 0,
   key: null, // 今出している場所（同じ場所を作り直さないため）
   lists: {}, // フォルダの中身（開いている間だけ覚える）
 };
 
 const genbaSites = () => (genba.map && genba.map.sites) || {};
+
+// 名前を比べる時は、全角・半角、空白、「（仮称）」の違いを無視する
+const genbaNorm = (text) => String(text || '').normalize('NFKC').toLowerCase().replace(/[\s　]/g, '').replace(/\(仮称\)/g, '');
+
+// その略称のフォルダ：対応表にあればそれ（例外用）、無ければ、シフト表の現場名と同じ名前の案件フォルダ
+function genbaFind(code) {
+  if (!code || ((genba.map && genba.map.none) || []).includes(code)) return null;
+  const site = genbaSites()[code];
+  if (site) return { site, name: site.path.split('/').pop() };
+  const subject = (shuccho.sites[code] || {}).subject;
+  const hit = subject && genba.index[genbaNorm(subject)];
+  return hit ? { item: hit, name: hit.name } : null;
+}
+
+// つながっている略称の全部（対応表のもの＋シフト表に出ていて名前の合うもの）
+function genbaCodes() {
+  return [...new Set([...Object.keys(genbaSites()), ...Object.keys(shuccho.sites)])].filter((c) => genbaFind(c));
+}
+
+async function genbaLoadIndex(source) {
+  const list = await source.genbaIndex();
+  const index = {};
+  for (const f of list) index[genbaNorm(f.name.replace(GENBA_CASE, ''))] = { id: f.id, name: f.name };
+  genba.index = index;
+  genba.indexAt = Date.now();
+  await store.put('meta', { index, at: genba.indexAt }, 'genbaIndex');
+  renderTiles();
+  if (genba.key === 'root') renderGenbaRoot();
+  if (cal.shown) { cal.shown = ''; }
+  applyView();
+}
 const genbaExt = (name) => (name.includes('.') ? name.split('.').pop().toLowerCase() : '');
 const genbaSource = () => (LOCAL ? local : graph);
 
@@ -33,10 +69,18 @@ async function syncGenba(source) {
   await store.put('meta', genba.map, 'genba');
   renderTiles();
   applyView();
+  // 案件フォルダの一覧は数十回の問い合わせになるので、待たずに裏で取る。数時間は取り直さない
+  if (Date.now() - genba.indexAt > GENBA_INDEX_HOURS * 3600000) {
+    genbaLoadIndex(source).catch((e) => { if (!(e instanceof NeedLogin)) console.error(e); });
+  }
 }
 
-function genbaRestore(saved) {
+function genbaRestore(saved, index) {
   if (saved) genba.map = saved;
+  if (index && index.index) {
+    genba.index = index.index;
+    genba.indexAt = index.at || 0;
+  }
 }
 
 function genbaTodayCode() {
@@ -47,7 +91,7 @@ function genbaTodayCode() {
 
 function genbaTodayText() {
   const code = genbaTodayCode();
-  return code && genbaSites()[code] ? `今日：${code}` : '';
+  return genbaFind(code) ? `今日：${code}` : '';
 }
 
 // applyView から呼ばれる
@@ -72,13 +116,13 @@ function genbaPush(stack) {
 // 略称の現場フォルダを開く（state は結果を出す場所）
 let genbaBusy = false;
 async function genbaOpenSite(code, state) {
-  const site = genbaSites()[code];
-  if (!site || genbaBusy) return;
+  const found = genbaFind(code);
+  if (!found || genbaBusy) return;
   if (!navigator.onLine) { state.textContent = '電波のあるところで開けます'; return; }
   genbaBusy = true;
   state.textContent = '探しています…';
   try {
-    const item = await genbaSource().genbaResolve(site);
+    const item = found.item || await genbaSource().genbaResolve(found.site);
     state.textContent = '';
     genbaPush([{ id: item.id, name: code, full: item.name }]);
   } catch (e) {
@@ -92,21 +136,22 @@ async function genbaOpenSite(code, state) {
 function renderGenbaRoot() {
   const box = $('genba');
   box.textContent = '';
-  const sites = genbaSites();
+  const all = genbaCodes();
+  const sites = Object.fromEntries(all.map((c) => [c, genbaFind(c)]));
   const t = calToday();
   const today = genbaTodayCode();
   const mine = [];
   for (const day of Object.values((cal.months[`${t.y}-${t.m}`] || {}).days || {})) {
     if (sites[day.code] && day.code !== today && !mine.includes(day.code)) mine.push(day.code);
   }
-  const rest = Object.keys(sites).filter((c) => c !== today && !mine.includes(c)).sort((a, b) => a.localeCompare(b, 'ja'));
+  const rest = all.filter((c) => c !== today && !mine.includes(c)).sort((a, b) => a.localeCompare(b, 'ja'));
   const group = (title, codes, cls) => {
     if (!codes.length) return;
     box.append(el('h2', { class: 'section-title' }, title));
     const rows = el('div', { class: 'rows' });
     for (const code of codes) {
       const state = el('span', { class: 'row-state' });
-      const name = (shuccho.sites[code] || {}).subject || sites[code].path.split('/').pop();
+      const name = (shuccho.sites[code] || {}).subject || sites[code].name;
       rows.append(el('button', { class: `row gb-site ${cls || ''}`, onclick: () => genbaOpenSite(code, state) },
         el('span', { class: 'gb-icon' }, '📁'),
         el('span', { class: 'gb-main' }, el('span', { class: 'row-title' }, code), el('span', { class: 'gb-sub' }, name)),
@@ -120,7 +165,7 @@ function renderGenbaRoot() {
   group('今日の現場', sites[today] ? [today] : [], 'today');
   group('今月の自分の現場', mine);
   group('ほかの現場', rest);
-  if (!Object.keys(sites).length) box.append(el('p', { class: 'yk-note' }, '現場フォルダの一覧を読めませんでした。'));
+  if (!all.length) box.append(el('p', { class: 'yk-note' }, '現場フォルダの一覧を読めませんでした。'));
 }
 
 function genbaSize(n) {

@@ -169,7 +169,7 @@ function renderCalendar() {
     if (day.memo) add('メモ', day.memo);
     if (day.mates.length) add('一緒の人', day.mates.join('、'));
     box.append(rows);
-    if (genbaSites()[day.code]) {
+    if (genbaFind(day.code)) {
       const state = el('span', { class: 'row-state' });
       box.append(el('button', { class: 'row gb-site cal-genba', onclick: () => genbaOpenSite(day.code, state) },
         el('span', { class: 'gb-icon' }, '📁'), el('span', { class: 'gb-main' }, el('span', { class: 'row-title' }, '現場のフォルダを開く')), state));
