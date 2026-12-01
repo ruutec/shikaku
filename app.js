@@ -1233,6 +1233,7 @@ async function refresh() {
   } catch (e) {
     if (!(e instanceof NeedLogin)) console.error(e);
   }
+  updatePreview(); // 「ほかの人の画面を見る」は、個人フォルダの並びが分かった時点で出す（後ろの読み込みを待たない）
   try {
     await syncYukyu(LOCAL ? local : graph);
   } catch (e) {
