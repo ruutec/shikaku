@@ -201,13 +201,23 @@ const graph = {
     return { ok: true, master, files };
   },
 
-  // シフト表の1か月ぶん（2行目〜45行目・A〜AO列）の値。読めなければ null
+  // シフト表の1か月ぶん（2行目〜67行目・A〜AO列。下のほうは現場の一覧）の値。読めなければ null
   async shiftMonth(month) {
     const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
     const files = t && await this.sharedFiles(t.shared.folder);
     const f = files && pickFile(files, t.shared);
     if (!f) return null;
-    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO45')?$select=values`);
+    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO67')?$select=values`);
+    return r ? r.values : null;
+  },
+
+  // シフト表の DATA シートの「取引先短縮名・取引先名称」
+  async shiftClients() {
+    const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
+    const files = t && await this.sharedFiles(t.shared.folder);
+    const f = files && pickFile(files, t.shared);
+    if (!f) return null;
+    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('DATA')/range(address='B2:C80')?$select=values`);
     return r ? r.values : null;
   },
 
@@ -309,6 +319,10 @@ const local = {
   },
   async shiftMonth(month) {
     const res = await fetch(`_local/shift?month=${month}`);
+    return res.ok ? res.json() : null;
+  },
+  async shiftClients() {
+    const res = await fetch('_local/shift?month=DATA');
     return res.ok ? res.json() : null;
   },
   async shucchoSave(person, name, blob) {

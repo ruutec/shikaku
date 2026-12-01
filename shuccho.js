@@ -18,6 +18,9 @@ const shuccho = {
   master: null,
   files: [],
   shift: [], // シフト表から拾った出張の候補
+  sites: {}, // シフト表の現場の一覧（略称 → 現場名・取引先）
+  myDays: {}, // シフト表の自分の行（日付 → 略称）
+  shiftState: '', // シフト表を読めたか（ok / 読めなかった理由）
   form: null,
   editing: null, // 直している時の、元のファイル { id, name }
   mode: null, // 今出している画面（list / form）
@@ -166,7 +169,11 @@ async function syncShuccho(source) {
 }
 
 function shucchoRestore(saved, shift) {
-  if (shift) shuccho.shift = shift;
+  if (shift && shift.shift) {
+    shuccho.shift = shift.shift;
+    shuccho.sites = shift.sites || {};
+    shuccho.myDays = shift.myDays || {};
+  }
   if (!saved) return;
   shuccho.ready = !!saved.ready;
   shuccho.master = saved.master || null;
@@ -186,7 +193,7 @@ function shucchoShiftDays(values, person) {
   const year = Number(values[0][2]);
   const month = Number(values[0][9]);
   const rows = [];
-  for (let r = 10; r + 1 < values.length; r += 2) if (shucchoTrim(values[r][2])) rows.push(r);
+  for (let r = 10; r < 50 && r + 1 < values.length; r += 2) if (shucchoTrim(values[r][2])) rows.push(r);
   const own = rows.find((r) => shucchoTrim(values[r][2]) === person);
   const days = [];
   if (own == null || !year || !month) return days;
@@ -194,6 +201,7 @@ function shucchoShiftDays(values, person) {
     const i = 8 + d;
     if (Number(values[6][i]) !== d) continue;
     const code = shucchoTrim(values[own][i]);
+    if (code) shuccho.myDays[shucchoIso(year, month, d)] = code;
     const def = codes[code];
     if (!def) continue;
     // メモ（行き先）は代表の人の行にしか書かれないことが多いので、同じ略称の人の分も見る
@@ -204,6 +212,22 @@ function shucchoShiftDays(values, person) {
     days.push({ date: shucchoIso(year, month, d), code, place, other: !place && def.memo ? memo : '' });
   }
   return days;
+}
+
+// シフト表の下にある「現場別人工集計表」（表示名・現場名・取引先が2列ぶん並ぶ）から、略称 → 現場名・取引先 を拾う
+// clients は DATA シートの「取引先短縮名 → 取引先名称」
+function shucchoShiftSites(values, clients) {
+  const head = values.findIndex((row) => shucchoTrim(row[9]) === '表示名');
+  if (head < 0) return;
+  for (let r = head + 1; r < values.length; r++) {
+    for (const c of [9, 20]) { // J列とU列に表示名、その右に現場名、7つ右に取引先
+      const code = shucchoTrim(values[r][c]);
+      const subject = String(values[r][c + 1] || '').trim();
+      if (!code || code.startsWith('※') || !subject) continue;
+      const short = String(values[r][c + 7] || '').trim();
+      shuccho.sites[code] = { subject, client: short === 'その他' ? '' : (clients[short] || short) };
+    }
+  }
 }
 
 // 続いている日を1回の出張にまとめる（daily の略称は1日ずつ）
@@ -227,7 +251,8 @@ function shucchoShiftRuns(days) {
       stops.push(p ? { name: p.name, addr: p.addr || '', other: false } : { name, addr: '', other: true });
     }
     const def = codes[run.code];
-    return { code: run.code, from: run.from, to: run.to, stops, client: def.client || '', subject: def.subject || '' };
+    const site = shuccho.sites[run.code] || {}; // 取引先と件名は、シフト表に書いてある正式な名前を先に使う
+    return { code: run.code, from: run.from, to: run.to, stops, client: site.client || def.client || '', subject: site.subject || def.subject || '' };
   });
 }
 
@@ -235,13 +260,26 @@ async function shucchoLoadShift(source) {
   if (!shuccho.ready || !Object.keys(shucchoCodes()).length) return;
   const person = await source.person();
   const now = new Date();
-  let days = [];
-  for (const m of [new Date(now.getFullYear(), now.getMonth() - 1, 1).getMonth() + 1, now.getMonth() + 1]) {
-    const values = await source.shiftMonth(m);
-    if (values) days = days.concat(shucchoShiftDays(values, person));
+  try {
+    const months = [new Date(now.getFullYear(), now.getMonth() - 1, 1).getMonth() + 1, now.getMonth() + 1];
+    const [names, ...sheets] = await Promise.all([source.shiftClients(), ...months.map((m) => source.shiftMonth(m))]);
+    if (!sheets.some(Boolean)) throw new Error('シフト表が見つかりません');
+    const clients = {};
+    for (const row of names || []) if (row[0]) clients[String(row[0]).trim()] = String(row[1] || '').trim();
+    let days = [];
+    shuccho.myDays = {};
+    for (const values of sheets.filter(Boolean)) {
+      shucchoShiftSites(values, clients);
+      days = days.concat(shucchoShiftDays(values, person));
+    }
+    shuccho.shift = shucchoShiftRuns(days);
+    shuccho.shiftState = 'ok';
+    await store.put('meta', { shift: shuccho.shift, sites: shuccho.sites, myDays: shuccho.myDays }, 'shucchoShift');
+  } catch (e) {
+    shuccho.shiftState = e instanceof NeedLogin ? '' : (e.message || '読めませんでした');
+    if (shuccho.mode === 'list') renderShucchoList();
+    throw e;
   }
-  shuccho.shift = shucchoShiftRuns(days);
-  await store.put('meta', shuccho.shift, 'shucchoShift');
   if (shuccho.mode === 'list') renderShucchoList();
 }
 
@@ -366,6 +404,18 @@ function renderShucchoList() {
     }
     box.append(list);
   }
+  {
+    const today = shucchoToday();
+    const md = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}`;
+    const coming = shuccho.shift.filter((c) => c.to > today)
+      .map((c) => `${c.from === c.to ? md(c.from) : `${md(c.from)}〜${md(c.to)}`} ${c.stops.map((s) => s.name).join('→') || c.code}`);
+    if (shuccho.shiftState === 'ok') {
+      box.append(el('p', { class: 'yk-note' },
+        `${cands.length ? '' : 'シフト表を見ました。まだ出していない出張はありません。'}${coming.length ? `これからの出張：${coming.join('、')}（帰ってきたら、ここから書けます）` : ''}`));
+    } else if (shuccho.shiftState) {
+      box.append(el('p', { class: 'yk-note' }, `シフト表を読めませんでした（${shuccho.shiftState}）。上のボタンから手で書けます。`));
+    }
+  }
   box.append(el('h2', { class: 'section-title' }, '出した報告', el('small', {}, `${shuccho.files.length}件`)));
   if (!shuccho.files.length) box.append(el('p', { class: 'yk-note' }, 'まだありません。出張から帰ったら、その日のうちに書いてください。'));
   const rows = el('div', { class: 'rows' });
@@ -450,6 +500,14 @@ function renderShucchoForm() {
     onchange: (e) => {
       f.from = e.target.value;
       if (!f.to || f.to < f.from) { f.to = f.from; toInput.value = f.to; }
+      const site = shuccho.sites[shuccho.myDays[f.from]]; // その日のシフトの現場
+      if (site && !f.client.trim() && !f.subject.trim()) {
+        f.client = site.client;
+        f.subject = site.subject;
+        clientInput.value = f.client;
+        subjectInput.value = f.subject;
+        renderChips();
+      }
       setNights();
       changed();
     },
@@ -477,7 +535,12 @@ function renderShucchoForm() {
     const client = f.client.trim();
     chips(clientChips, uniq(pairs.map((p) => p.client)).filter((c) => !client || c.includes(client)), client,
       (v) => { f.client = v; clientInput.value = v; renderChips(); changed(); });
-    chips(subjectChips, uniq(pairs.filter((p) => !client || p.client === client).map((p) => p.subject)), f.subject.trim(),
+    const dayCodes = [];
+    for (let d = f.from; d && d <= (f.to || f.from) && dayCodes.length < 10; d = shucchoIso(...((x) => [x.getFullYear(), x.getMonth() + 1, x.getDate()])(new Date(new Date(`${d}T00:00:00`).getTime() + 86400000)))) {
+      dayCodes.push(shuccho.myDays[d]);
+    }
+    const today = uniq(dayCodes).map((c) => (shuccho.sites[c] || {}).subject);
+    chips(subjectChips, uniq([...today, ...pairs.filter((p) => !client || p.client === client).map((p) => p.subject)]), f.subject.trim(),
       (v) => { f.subject = v; subjectInput.value = v; renderChips(); changed(); });
   };
   renderChips();
