@@ -83,6 +83,9 @@ button { font: inherit; color: inherit; }
   background: var(--accent); color: #fff; font-weight: 700;
 }
 @media (prefers-color-scheme: dark) { .notice button, .primary { color: #05090f !important; } }
+.install { white-space: pre-line; }
+.install button { margin-right: 8px; }
+.install button.ghost { background: none; color: var(--sub) !important; font-weight: 400; padding: 0 8px; }
 
 main { padding: 4px 16px calc(env(safe-area-inset-bottom) + 28px); max-width: 1100px; margin: 0 auto; }
 .section-title {

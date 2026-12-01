@@ -996,8 +996,99 @@ async function refresh() {
   updatePreview();
 }
 
+// ---------- ホーム画面への入れ方の案内 ----------
+// 入れ方はブラウザごとに違い、LINE の中のブラウザでは入れられない。開いている場所に合わせて案内を出す
+const INSTALL_SKIP_KEY = 'installGuideSkip';
+
+function installEnv() {
+  const ua = navigator.userAgent;
+  if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) return 'installed';
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (/\bLine\//.test(ua)) return 'line';
+  if (ios) return /CriOS|FxiOS|EdgiOS/.test(ua) ? 'ios-other' : 'ios-safari';
+  if (/Android/.test(ua)) {
+    if (/EdgA\//.test(ua)) return 'android-edge';
+    if (/SamsungBrowser|Firefox|OPR\//.test(ua)) return 'android-other';
+    return 'android-chrome';
+  }
+  return 'pc';
+}
+
+function showInstallBar(text, buttonLabel, onClick) {
+  const bar = $('installBar');
+  bar.textContent = text;
+  bar.append(document.createElement('br'));
+  if (buttonLabel) {
+    const b = document.createElement('button');
+    b.textContent = buttonLabel;
+    b.addEventListener('click', onClick);
+    bar.append(b);
+  }
+  const later = document.createElement('button');
+  later.className = 'ghost';
+  later.textContent = 'あとで';
+  later.addEventListener('click', () => {
+    sessionStorage.setItem(INSTALL_SKIP_KEY, '1');
+    bar.hidden = true;
+  });
+  bar.append(later);
+  bar.hidden = false;
+}
+
+async function initInstallGuide() {
+  const env = installEnv();
+  if (env === 'installed' || sessionStorage.getItem(INSTALL_SKIP_KEY)) return;
+  const here = location.origin + location.pathname;
+  const openChrome = () => {
+    location.href = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end`;
+  };
+  const lead = 'ホーム画面に入れると、アプリのように使えます。\n';
+
+  // Chrome 系：ブラウザが「入れられる」と知らせてきたら、ボタン1つで入れられるようにする
+  let asked = false;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    if (env === 'line') return; // LINE の中では入れられないので、開き直す案内のままにする
+    e.preventDefault();
+    asked = true;
+    if (sessionStorage.getItem(INSTALL_SKIP_KEY)) return;
+    const pc = env === 'pc';
+    showInstallBar(pc ? 'アプリとして入れると、すぐ開けます。' : lead, pc ? 'このパソコンに入れる' : 'ホーム画面に入れる', async () => {
+      e.prompt();
+      await e.userChoice.catch(() => {});
+      $('installBar').hidden = true;
+    });
+  });
+  window.addEventListener('appinstalled', () => { $('installBar').hidden = true; });
+
+  if (env === 'line') {
+    if (PARAMS.has('openExternalBrowser')) { // 開き直しても LINE の中のままだった時
+      showInstallBar('LINE の中で開いています。このままではホーム画面に入れられません。\n右上のメニューから「ブラウザで開く」を選んでください。');
+    } else {
+      showInstallBar('LINE の中で開いています。このままではホーム画面に入れられません。', 'ブラウザで開き直す',
+        () => { location.href = `${here}?openExternalBrowser=1`; });
+    }
+  } else if (env === 'ios-safari') {
+    showInstallBar(`${lead}下の共有ボタン（□に↑）→「ホーム画面に追加」`);
+  } else if (env === 'ios-other') {
+    showInstallBar(`${lead}共有ボタン →「ホーム画面に追加」\n見当たらない時は Safari で開いてください。`);
+  } else if (env === 'android-edge') {
+    showInstallBar(`${lead}Edge では、メニュー（≡）→「スマートフォンに追加」\nChrome で開くと、ボタン1つで入れられます。`, 'Chrome で開く', openChrome);
+  } else if (env === 'android-other') {
+    showInstallBar(`${lead}メニュー →「ホーム画面に追加」\nChrome で開くと、ボタン1つで入れられます。`, 'Chrome で開く', openChrome);
+  } else if (env === 'android-chrome') {
+    // もう入れてある端末には出さない（Chrome が教えてくれる時だけ分かる）
+    const apps = navigator.getInstalledRelatedApps ? await navigator.getInstalledRelatedApps().catch(() => []) : [];
+    if (apps.length) return;
+    setTimeout(() => { // 知らせが来ない時は、手で入れる道順を出す
+      if (!asked && !sessionStorage.getItem(INSTALL_SKIP_KEY)) showInstallBar(`${lead}右上の ︙ →「ホーム画面に追加」→「インストール」`);
+    }, 3000);
+  }
+  // PC は知らせが来た時だけ出す
+}
+
 async function main() {
   initViewer();
+  initInstallGuide();
   $('menuBtn').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && e.target.id !== 'menuBtn') $('menu').hidden = true;
