@@ -8,6 +8,8 @@
 const SHUCCHO_DIR = '出張精算';
 const SHUCCHO_MARK = '%INTEC-SHUCCHO ';
 const SHUCCHO_DRAFT = 'shucchoDraft';
+const SHUCCHO_HISTORY = 'shucchoHistory'; // 前に書いた取引先・件名（次の入力の候補に出す）
+const SHUCCHO_HIDE = 'shucchoHide'; // 「出張ではない」と消した候補
 const SHUCCHO_RULES = { midKm: 100, longKm: 200, midYen: 1000, longYen: 2000, stayYen: 1000, lodgingCap: 10000 };
 const SHUCCHO_LODGING = { motouke: '元請け手配', card: '会社カード払い', cash: '自分で立て替えた' };
 
@@ -15,6 +17,7 @@ const shuccho = {
   ready: false, // 個人フォルダがある人（＝保存先がある人）だけ使える
   master: null,
   files: [],
+  shift: [], // シフト表から拾った出張の候補
   form: null,
   editing: null, // 直している時の、元のファイル { id, name }
   mode: null, // 今出している画面（list / form）
@@ -43,7 +46,7 @@ function shucchoDays(from, to) {
 
 function shucchoBlank() {
   return {
-    v: 1, from: '', to: '', client: '', subject: '', ankenOther: false,
+    v: 1, from: '', to: '', client: '', subject: '',
     stops: [{ name: '', addr: '', other: false }],
     skipGo: false, skipBack: false, kms: {},
     nights: 0, lodging: 'motouke', lodgingYen: '', note: '',
@@ -158,13 +161,116 @@ async function syncShuccho(source) {
   renderTiles();
   if (shuccho.mode === 'list') renderShucchoList();
   applyView();
+  // シフト表は読めなくても困らない（候補が出ないだけ）ので、待たずに裏で読む
+  shucchoLoadShift(source).catch((e) => { if (!(e instanceof NeedLogin)) console.error(e); });
 }
 
-function shucchoRestore(saved) {
+function shucchoRestore(saved, shift) {
+  if (shift) shuccho.shift = shift;
   if (!saved) return;
   shuccho.ready = !!saved.ready;
   shuccho.master = saved.master || null;
   shuccho.files = saved.files || [];
+}
+
+// ---------- シフト表から出張の候補を拾う ----------
+// 行き先リストの shift.codes に、シフト表の現場の略称（空港L・JFE など）と行き先の対応が書いてある
+const shucchoIso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const shucchoTrim = (v) => String(v == null ? '' : v).replace(/[\s　]/g, '');
+const shucchoCodes = () => ((shuccho.master || {}).shift || {}).codes || {};
+
+// 1か月ぶんの表（シフト表の2行目から下）から、その人の「出張になる略称」の日を拾う
+// 表の形：1行目(=2行目)の3列目が年・10列目が月、7行目(=8行目)が日、11行目(=12行目)から2行ずつ「現場」「メモ」、日は10列目から
+function shucchoShiftDays(values, person) {
+  const codes = shucchoCodes();
+  const year = Number(values[0][2]);
+  const month = Number(values[0][9]);
+  const rows = [];
+  for (let r = 10; r + 1 < values.length; r += 2) if (shucchoTrim(values[r][2])) rows.push(r);
+  const own = rows.find((r) => shucchoTrim(values[r][2]) === person);
+  const days = [];
+  if (own == null || !year || !month) return days;
+  for (let d = 1; d <= 31; d++) {
+    const i = 8 + d;
+    if (Number(values[6][i]) !== d) continue;
+    const code = shucchoTrim(values[own][i]);
+    const def = codes[code];
+    if (!def) continue;
+    // メモ（行き先）は代表の人の行にしか書かれないことが多いので、同じ略称の人の分も見る
+    const memo = [own, ...rows].filter((r) => shucchoTrim(values[r][i]) === code)
+      .map((r) => shucchoTrim(values[r + 1][i])).find(Boolean) || '';
+    if ((def.skip || []).includes(memo)) continue;
+    const place = def.place || (def.memo && def.memo[memo]) || '';
+    days.push({ date: shucchoIso(year, month, d), code, place, other: !place && def.memo ? memo : '' });
+  }
+  return days;
+}
+
+// 続いている日を1回の出張にまとめる（daily の略称は1日ずつ）
+function shucchoShiftRuns(days) {
+  const codes = shucchoCodes();
+  const places = (shuccho.master || {}).places || [];
+  const runs = [];
+  for (const d of days.sort((a, b) => a.date.localeCompare(b.date))) {
+    const last = runs[runs.length - 1];
+    if (last && !codes[d.code].daily && last.code === d.code && shucchoDays(last.to, d.date) === 1) {
+      last.to = d.date;
+      last.days.push(d);
+    } else runs.push({ code: d.code, from: d.date, to: d.date, days: [d] });
+  }
+  return runs.map((run) => {
+    const stops = [];
+    for (const d of run.days) {
+      const name = d.place || d.other;
+      if (!name || (stops.length && stops[stops.length - 1].name === name)) continue;
+      const p = places.find((x) => x.name === d.place);
+      stops.push(p ? { name: p.name, addr: p.addr || '', other: false } : { name, addr: '', other: true });
+    }
+    const def = codes[run.code];
+    return { code: run.code, from: run.from, to: run.to, stops, client: def.client || '', subject: def.subject || '' };
+  });
+}
+
+async function shucchoLoadShift(source) {
+  if (!shuccho.ready || !Object.keys(shucchoCodes()).length) return;
+  const person = await source.person();
+  const now = new Date();
+  let days = [];
+  for (const m of [new Date(now.getFullYear(), now.getMonth() - 1, 1).getMonth() + 1, now.getMonth() + 1]) {
+    const values = await source.shiftMonth(m);
+    if (values) days = days.concat(shucchoShiftDays(values, person));
+  }
+  shuccho.shift = shucchoShiftRuns(days);
+  await store.put('meta', shuccho.shift, 'shucchoShift');
+  if (shuccho.mode === 'list') renderShucchoList();
+}
+
+function shucchoHidden() {
+  try { return JSON.parse(localStorage.getItem(SHUCCHO_HIDE) || '[]'); } catch { return []; }
+}
+
+// 出す候補：もう帰ってきた分で、まだ報告を出していないもの
+function shucchoCandidates() {
+  const today = shucchoToday();
+  const hidden = shucchoHidden();
+  return shuccho.shift.filter((c) => c.to <= today && shucchoDays(c.from, today) <= 70
+    && !hidden.includes(`${c.from}|${c.code}`)
+    && !shuccho.files.some((f) => f.name.startsWith(`出張報告_${c.from.replace(/-/g, '')}_`)));
+}
+
+// 取引先・件名の候補（前に自分で書いたもの → 一覧のもの）
+function shucchoPairs() {
+  let mine = [];
+  try { mine = JSON.parse(localStorage.getItem(SHUCCHO_HISTORY) || '[]'); } catch { /* 無ければ空 */ }
+  return [...mine, ...((shuccho.master || {}).anken || [])];
+}
+
+function shucchoRemember(f) {
+  const pair = { client: f.client.trim(), subject: f.subject.trim() };
+  let mine = [];
+  try { mine = JSON.parse(localStorage.getItem(SHUCCHO_HISTORY) || '[]'); } catch { /* 無ければ空 */ }
+  const rest = mine.filter((p) => !(p.client === pair.client && p.subject === pair.subject));
+  localStorage.setItem(SHUCCHO_HISTORY, JSON.stringify([pair, ...rest].slice(0, 30)));
 }
 
 // ---------- 画面 ----------
@@ -224,6 +330,41 @@ function renderShucchoList() {
       class: 'sc-link',
       onclick: () => { if (confirm('書きかけを消して、新しく書きますか？')) { shucchoClearDraft(); shucchoOpenForm(); } },
     }, '書きかけを消して新しく書く'));
+  }
+  const cands = shucchoCandidates();
+  if (cands.length) {
+    box.append(el('h2', { class: 'section-title' }, 'シフト表から', el('small', {}, 'まだ出していない出張')));
+    const list = el('div', { class: 'rows' });
+    const md = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}`;
+    for (const c of cands) {
+      list.append(el('div', { class: 'row sc-row sc-cand' },
+        el('button', {
+          class: 'sc-open',
+          onclick: () => {
+            if (draft && !confirm('書きかけを消して、この出張を書きますか？')) return;
+            shucchoClearDraft();
+            shuccho.form = {
+              ...shucchoBlank(), from: c.from, to: c.to, nights: shucchoDays(c.from, c.to),
+              stops: c.stops.length ? JSON.parse(JSON.stringify(c.stops)) : shucchoBlank().stops,
+              client: c.client, subject: c.subject,
+            };
+            shucchoSaveDraft();
+            shucchoOpenForm();
+          },
+        },
+        el('span', { class: 'row-title' }, c.stops.map((s) => s.name).join(' → ') || c.code),
+        el('span', { class: 'row-kind' }, c.from === c.to ? md(c.from) : `${md(c.from)}〜${md(c.to)}`),
+        el('span', { class: 'sc-go' }, '書く ›')),
+        el('button', {
+          class: 'sc-edit sc-no-trip',
+          onclick: () => {
+            if (!confirm('出張ではない（手当の対象ではない）として、ここから消しますか？')) return;
+            localStorage.setItem(SHUCCHO_HIDE, JSON.stringify([...shucchoHidden(), `${c.from}|${c.code}`].slice(-100)));
+            renderShucchoList();
+          },
+        }, '出張では\nない')));
+    }
+    box.append(list);
   }
   box.append(el('h2', { class: 'section-title' }, '出した報告', el('small', {}, `${shuccho.files.length}件`)));
   if (!shuccho.files.length) box.append(el('p', { class: 'yk-note' }, 'まだありません。出張から帰ったら、その日のうちに書いてください。'));
@@ -315,33 +456,31 @@ function renderShucchoForm() {
   });
 
   // --- どの仕事
-  const ankenList = m.anken || [];
-  const ankenIdx = f.ankenOther ? -1 : ankenList.findIndex((a) => a.client === f.client && a.subject === f.subject);
-  const otherBox = el('div', {});
-  const renderOther = () => {
-    otherBox.textContent = '';
-    if (!f.ankenOther) return;
-    otherBox.append(
-      field('取引先（元請け）', el('input', { type: 'text', value: f.client, placeholder: '例：（株）○○', oninput: (e) => { f.client = e.target.value; changed(); } })),
-      field('件名（工事の名前）', el('input', { type: 'text', value: f.subject, oninput: (e) => { f.subject = e.target.value; changed(); } })),
-    );
+  // 取引先と件名は自由に書ける。前に書いたものと一覧のものを、押すだけの候補として下に出す
+  const pairs = shucchoPairs();
+  const uniq = (list) => [...new Set(list.filter(Boolean))];
+  const clientChips = el('div', { class: 'sc-chips' });
+  const subjectChips = el('div', { class: 'sc-chips' });
+  const clientInput = el('input', {
+    type: 'text', value: f.client, placeholder: '例：（株）○○', autocomplete: 'off',
+    oninput: (e) => { f.client = e.target.value; renderChips(); changed(); },
+  });
+  const subjectInput = el('input', {
+    type: 'text', value: f.subject, placeholder: '工事の名前', autocomplete: 'off',
+    oninput: (e) => { f.subject = e.target.value; renderChips(); changed(); },
+  });
+  const renderChips = () => {
+    const chips = (box2, list, now, pick) => {
+      box2.textContent = '';
+      for (const v of list.filter((x) => x !== now).slice(0, 5)) box2.append(el('button', { onclick: () => pick(v) }, v));
+    };
+    const client = f.client.trim();
+    chips(clientChips, uniq(pairs.map((p) => p.client)).filter((c) => !client || c.includes(client)), client,
+      (v) => { f.client = v; clientInput.value = v; renderChips(); changed(); });
+    chips(subjectChips, uniq(pairs.filter((p) => !client || p.client === client).map((p) => p.subject)), f.subject.trim(),
+      (v) => { f.subject = v; subjectInput.value = v; renderChips(); changed(); });
   };
-  const ankenSelect = el('select', {
-    onchange: (e) => {
-      const v = e.target.value;
-      f.ankenOther = v === 'other';
-      const a = ankenList[+v];
-      f.client = a && !f.ankenOther ? a.client : '';
-      f.subject = a && !f.ankenOther ? a.subject : '';
-      renderOther();
-      changed();
-    },
-  },
-  el('option', { value: '' }, '選んでください'),
-  ankenList.map((a, i) => el('option', { value: String(i), selected: i === ankenIdx }, `${a.subject}（${a.client}）`)),
-  el('option', { value: 'other', selected: f.ankenOther }, '一覧にない（手で入れる）'));
-  if (!ankenList.length) f.ankenOther = true;
-  renderOther();
+  renderChips();
 
   // --- 行き先
   const places = m.places || [];
@@ -381,6 +520,11 @@ function renderShucchoForm() {
             const p = places[+v];
             s.name = p && !s.other ? p.name : '';
             s.addr = p && !s.other ? (p.addr || '') : '';
+            if (p && !s.other && p.client && !f.client.trim()) { // 行き先で決まる取引先は入れておく
+              f.client = p.client;
+              clientInput.value = p.client;
+              renderChips();
+            }
             renderStops();
             changed();
           },
@@ -440,12 +584,12 @@ function renderShucchoForm() {
   box.append(...[
     shuccho.editing ? el('p', { class: 'sc-done' }, `「${shucchoTitle(shuccho.editing.name).title}」を直しています`) : null,
     section('いつ', el('div', { class: 'sc-two' }, field('出た日', fromInput), field('帰った日', toInput))),
-    section('どの仕事', field('案件', ankenSelect), otherBox),
     section('行き先（回った順に）', stopsBox,
       el('details', { class: 'sc-details', open: f.skipGo || f.skipBack },
         el('summary', {}, '別の出張と続けて移動した時'),
         check('skipGo', '行きは数えない（前の出張先からそのまま来た）'),
         check('skipBack', '帰りは数えない（次の出張先へそのまま行った）'))),
+    section('どの仕事', field('取引先（元請け）', clientInput), clientChips, field('件名（工事の名前）', subjectInput), subjectChips),
     section('宿泊', field('泊数', nightsInput), lodgingBox),
     section('備考', el('textarea', {
       rows: '3', placeholder: '駐車場代を領収書で別に精算する、など（なければ空でよい）',
@@ -509,6 +653,7 @@ async function shucchoSubmit(errBox, btn) {
     const blob = await shucchoPdf(shucchoSnapshot(await source.fullName()));
     await source.shucchoSave(person, name, blob, !!editing);
     if (editing && editing.name !== name) await source.shucchoDelete(person, editing).catch((e) => console.error(e));
+    shucchoRemember(shuccho.form);
     shucchoClearDraft();
     shuccho.message = editing ? '出し直しました。' : '提出しました。おつかれさまでした。';
     await syncShuccho(source).catch((e) => console.error(e));

@@ -201,6 +201,16 @@ const graph = {
     return { ok: true, master, files };
   },
 
+  // シフト表の1か月ぶん（2行目〜45行目・A〜AO列）の値。読めなければ null
+  async shiftMonth(month) {
+    const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
+    const files = t && await this.sharedFiles(t.shared.folder);
+    const f = files && pickFile(files, t.shared);
+    if (!f) return null;
+    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO45')?$select=values`);
+    return r ? r.values : null;
+  },
+
   async shucchoSave(person, name, blob, replace) {
     const dir = await this.personalDir(person);
     if (!dir) throw new Error('個人フォルダが見つかりません');
@@ -296,6 +306,10 @@ const local = {
       master: res.ok ? await res.json() : null,
       files: files.map((f) => ({ id: f.name, name: f.name, data: async () => (await fetch(`_local/file?${q}&name=${encodeURIComponent(f.name)}`)).arrayBuffer() })),
     };
+  },
+  async shiftMonth(month) {
+    const res = await fetch(`_local/shift?month=${month}`);
+    return res.ok ? res.json() : null;
   },
   async shucchoSave(person, name, blob) {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(SHUCCHO_DIR)}`;
@@ -1215,7 +1229,7 @@ async function main() {
     if (!confirm('ログアウトして、この端末に保存した資格証を消します。よろしいですか？')) return;
     await graph.logout();
     await clearSaved();
-    localStorage.removeItem(SHUCCHO_DRAFT);
+    [SHUCCHO_DRAFT, SHUCCHO_HISTORY, SHUCCHO_HIDE].forEach((k) => localStorage.removeItem(k));
     sessionStorage.removeItem(PREVIEW_KEY);
     location.reload();
   });
@@ -1232,7 +1246,7 @@ async function main() {
   links = (await store.get('meta', 'links')) || {};
   docs = (await store.get('meta', 'docs')) || {};
   yukyu = (await store.get('meta', 'yukyu')) || null;
-  shucchoRestore(await store.get('meta', 'shuccho'));
+  shucchoRestore(await store.get('meta', 'shuccho'), await store.get('meta', 'shucchoShift'));
   setMeisai((await store.get('meta', 'meisai')) || []); // 一覧だけ先に出す（中身は電波がある時に取る）
   renderYukyu();
   await renderList(); // 保存済みを先に出す（ログイン状態や電波に関係なく）

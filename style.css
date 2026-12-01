@@ -254,3 +254,12 @@ main[hidden] { display: none; }
   min-height: 56px; border-radius: 14px; background: var(--panel); border: 2px solid var(--accent);
   color: var(--accent); font-size: 17px; font-weight: 700;
 }
+.sc-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.sc-chips:empty { display: none; }
+.sc-chips button {
+  min-height: 40px; padding: 6px 12px; border-radius: 20px; text-align: left; font-size: 14px;
+  background: none; border: 1px solid var(--accent); color: var(--accent);
+}
+.sc-cand { border: 2px solid var(--accent); }
+.sc-go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+.sc-no-trip { min-width: 64px; padding: 0 8px; font-size: 12px; font-weight: 400; color: var(--sub); white-space: pre-line; line-height: 1.3; }
