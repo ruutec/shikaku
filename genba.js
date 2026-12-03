@@ -11,13 +11,14 @@ const GENBA_IMAGES = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
 
 const GENBA_CASE = /^[(\[（［].+?[)\]）］]\d{6}_/; // 案件フォルダの頭：(相市)260423_ ・ [メル]260113_
 const GENBA_INDEX_HOURS = 6; // 案件フォルダの一覧を取り直す間隔
+const GENBA_LIST_MINUTES = 5; // 開いたフォルダの中身を覚えておく時間（足されたファイルが出るように）
 
 const genba = {
   map: null,
   index: {}, // 案件フォルダの一覧（そろえた名前 → { id, name }）。シフト表の現場名と同じ名前のフォルダを自動でつなぐため
   indexAt: 0,
   key: null, // 今出している場所（同じ場所を作り直さないため）
-  lists: {}, // フォルダの中身（開いている間だけ覚える）
+  lists: {}, // フォルダの中身（id → { at, list }。数分だけ覚える）
 };
 
 const genbaSites = () => (genba.map && genba.map.sites) || {};
@@ -160,7 +161,7 @@ function renderGenbaRoot() {
     box.append(rows);
   };
   if (today && !sites[today]) {
-    box.append(el('p', { class: 'yk-note' }, `今日の予定は「${today}」です。${(genba.map.none || []).includes(today) ? '' : 'この現場のフォルダは、まだつながっていません。'}`));
+    box.append(el('p', { class: 'yk-note' }, `今日の予定は「${today}」です。${((genba.map || {}).none || []).includes(today) ? '' : 'この現場のフォルダは、まだつながっていません。'}`));
   }
   group('今日の現場', sites[today] ? [today] : [], 'today');
   group('今月の自分の現場', mine);
@@ -180,14 +181,16 @@ async function renderGenbaFolder(stack) {
   box.textContent = '';
   box.append(el('p', { class: 'gb-crumb' }, stack.map((s) => s.name).join(' › ')));
   if (stack.length === 1 && here.full) box.append(el('p', { class: 'gb-full' }, here.full));
-  const status = el('p', { class: 'cal-state' }, genba.lists[here.id] ? '' : '読み込み中…');
+  const kept = genba.lists[here.id];
+  const fresh = kept && Date.now() - kept.at < GENBA_LIST_MINUTES * 60000;
+  let list = fresh || (kept && !navigator.onLine) ? kept.list : null; // 電波が無い時は、古くても覚えている分を出す
+  const status = el('p', { class: 'cal-state' }, list ? '' : '読み込み中…');
   box.append(status);
-  let list = genba.lists[here.id];
   if (!list) {
     if (!navigator.onLine) { status.textContent = '電波のあるところで開けます'; return; }
     try {
       list = await genbaSource().genbaList(here.id);
-      genba.lists[here.id] = list;
+      genba.lists[here.id] = { at: Date.now(), list };
     } catch (e) {
       console.error(e);
       if (genba.key === key) status.textContent = e instanceof NeedLogin ? 'ログインし直してください' : `読めませんでした（${e.message}）`;

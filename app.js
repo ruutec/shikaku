@@ -50,6 +50,32 @@ async function clearSaved() {
 class NeedLogin extends Error {}
 class NoFolder extends Error {}
 
+// 同じ問い合わせを短い間に何度もしないよう、結果をしばらく覚えて使い回す（失敗は覚えない）
+const memo = (() => {
+  const kept = new Map();
+  return (key, ms, fn) => {
+    const hit = kept.get(key);
+    if (hit && Date.now() - hit.at < ms) return hit.p;
+    const p = fn();
+    kept.set(key, { at: Date.now(), p });
+    p.catch(() => { if (kept.get(key) && kept.get(key).p === p) kept.delete(key); });
+    return p;
+  };
+})();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 読めなかったもの（メニューの下に出す。「ボタンが出ない」と言われた時に原因を追うため）
+const syncErrors = {};
+function noteError(label, e) {
+  if (e) syncErrors[label] = (e && e.message) || String(e);
+  else delete syncErrors[label];
+  const box = $('errText');
+  if (!box) return;
+  const list = Object.entries(syncErrors).map(([k, v]) => `${k}（${v}）`);
+  box.textContent = list.length ? `読めなかったもの：${list.join('、')}` : '';
+  box.hidden = !list.length;
+}
+
 const graph = {
   msal: null,
   account: null,
@@ -111,13 +137,26 @@ const graph = {
   },
 
   async get(path) {
-    const res = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
-      headers: { Authorization: `Bearer ${await this.token()}` },
-    });
+    let res;
+    for (let n = 0; ; n++) {
+      res = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
+        headers: { Authorization: `Bearer ${await this.token()}` },
+      });
+      // 混んでいて断られた時は、言われた秒数（長くても10秒）待って取り直す
+      if (![429, 503, 504].includes(res.status) || n >= 3) break;
+      await sleep(Math.min(10, Number(res.headers.get('Retry-After')) || 2 * (n + 1)) * 1000);
+    }
     if (res.status === 404) return null;
     if (res.status === 401) throw new NeedLogin();
     if (!res.ok) throw new Error(`Graph ${res.status}`);
     return res.json();
+  },
+
+  // SharePoint のアドレスから、その場所の id を引く（変わらないので覚えておく）
+  share(url) {
+    const b64 = btoa(unescape(encodeURIComponent(url)))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    return memo(`share:${url}`, 3600000, () => this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`));
   },
 
   person() {
@@ -130,9 +169,7 @@ const graph = {
   },
 
   async list(person) {
-    const b64 = btoa(unescape(encodeURIComponent(CFG.folderUrl)))
-      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    const base = await this.share(CFG.folderUrl);
     if (!base) throw new Error('資格証フォルダが開けません');
     const root = `/drives/${base.parentReference.driveId}/items/${base.id}`;
     const seg = encodeURIComponent;
@@ -161,16 +198,13 @@ const graph = {
     return this.personalFiles(person, CFG.meisaiFolder);
   },
 
-  // 個人フォルダ（番号_氏名）の中の sub フォルダにあるファイル。無ければ null
   // 個人フォルダ（番号_氏名）の場所。無ければ null
   async personalDir(person) {
-    const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
-      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    const base = await this.share(CFG.personalUrl);
     if (!base) return null;
     const drive = `/drives/${base.parentReference.driveId}`;
     const root = `${drive}/items/${base.id}`;
-    const dirs = await this.get(`${root}/children?$top=200&$select=id,name,folder`);
+    const dirs = await memo('personalDirs', 60000, () => this.get(`${root}/children?$top=200&$select=id,name,folder`));
     this.people = dirs ? dirs.value.filter((d) => d.folder).map((d) => d.name.replace(/^\d+_/, '')) : [];
     const own = dirs && dirs.value.find((d) => d.folder && d.name.replace(/^\d+_/, '').replace(/[\s　]/g, '') === person);
     return own ? { drive, root, own, path: `${root}:/${encodeURIComponent(own.name)}` } : null;
@@ -204,9 +238,7 @@ const graph = {
   // ---- 現場フォルダ（読むだけ）
   async driveBase() {
     if (!this.drive) {
-      const b64 = btoa(unescape(encodeURIComponent(CFG.personalUrl)))
-        .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-      const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+      const base = await this.share(CFG.personalUrl);
       if (!base) throw new Error('ドキュメントの場所が開けません');
       this.drive = `/drives/${base.parentReference.driveId}`;
     }
@@ -307,24 +339,39 @@ const graph = {
     return this.genbaData(item);
   },
 
+  // シフト表のブック（新しい年度が先）
+  shiftBooks() {
+    return memo('shiftBooks', 300000, async () => {
+      const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
+      const files = t && await this.sharedFiles(t.shared.folder);
+      return files ? pickFiles(files, t.shared) : [];
+    });
+  },
+
   // シフト表の1か月ぶん（2行目〜67行目・A〜AO列。下のほうは現場の一覧）の値。読めなければ null
-  async shiftMonth(month) {
-    const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
-    const files = t && await this.sharedFiles(t.shared.folder);
-    const f = files && pickFile(files, t.shared);
-    if (!f) return null;
-    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO67')?$select=values`);
-    return r ? r.values : null;
+  // シフト表は年度ごとに1冊。year を渡すと、その年の表がある冊を新しい方から2冊まで探す
+  // （年度替わりの前後は、新しい冊の同じ月が来年の表になっているため）。どれも合わなければ新しい冊の表を返す
+  shiftMonth(month, year) {
+    return memo(`shift:${year || ''}-${month}`, 60000, async () => {
+      let first = null;
+      for (const f of (await this.shiftBooks()).slice(0, 2)) {
+        const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO67')?$select=values`);
+        if (!r) continue;
+        if (!year || Number(r.values[0][2]) === year) return r.values;
+        first = first || r.values;
+      }
+      return first;
+    });
   },
 
   // シフト表の DATA シートの「取引先短縮名・取引先名称」
-  async shiftClients() {
-    const t = (CFG.tiles || []).find((x) => x.shared && [].concat(x.shared.match).includes('シフト表'));
-    const files = t && await this.sharedFiles(t.shared.folder);
-    const f = files && pickFile(files, t.shared);
-    if (!f) return null;
-    const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('DATA')/range(address='B2:C80')?$select=values`);
-    return r ? r.values : null;
+  shiftClients() {
+    return memo('shiftClients', 600000, async () => {
+      const f = (await this.shiftBooks())[0];
+      if (!f) return null;
+      const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('DATA')/range(address='B2:C80')?$select=values`);
+      return r ? r.values : null;
+    });
   },
 
   async shucchoSave(person, name, blob, replace) {
@@ -372,9 +419,7 @@ const graph = {
 
   // みんなで使うフォルダ（SharePoint のアドレスで指定）にあるファイル。開けなければ null
   async sharedFiles(folderUrl) {
-    const b64 = btoa(unescape(encodeURIComponent(folderUrl)))
-      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-    const base = await this.get(`/shares/u!${b64}/driveItem?$select=id,parentReference`);
+    const base = await this.share(folderUrl);
     if (!base) return null;
     const page = await this.get(`/drives/${base.parentReference.driveId}/items/${base.id}/children?$top=200`);
     return page ? page.value.filter((it) => it.file).map((it) => ({ ...it, directUrl: encodeURI(`${folderUrl}/${it.name}`) })) : null;
@@ -423,8 +468,8 @@ const local = {
       files: files.map((f) => ({ id: f.name, name: f.name, data: async () => (await fetch(`_local/file?${q}&name=${encodeURIComponent(f.name)}`)).arrayBuffer() })),
     };
   },
-  async shiftMonth(month) {
-    const res = await fetch(`_local/shift?month=${month}`);
+  async shiftMonth(month, year) {
+    const res = await fetch(`_local/shift?month=${month}${year ? `&year=${year}` : ''}`);
     return res.ok ? res.json() : null;
   },
   // 現場フォルダ（確認用：同期フォルダをそのまま読む。id はドキュメントの一番上からの場所）
@@ -642,7 +687,11 @@ function applyView() {
   for (const [v, id] of Object.entries(VIEWS)) $(id).hidden = ui.gate || ui.view !== v;
   const isDocs = ui.view.startsWith('docs:');
   $('docs').hidden = ui.gate || !isDocs;
-  if (isDocs && tile) renderDocs(tile.label);
+  if (!isDocs) docsShown = '';
+  else if (tile && docsShown !== tile.label) { // 同じ一覧は作り直さない（出している知らせが消えるため）
+    docsShown = tile.label;
+    renderDocs(tile.label);
+  }
   shucchoApply();
   calApply();
   genbaApply();
@@ -924,6 +973,7 @@ async function openMeisai(f, state) {
 // ---------- 個人フォルダの書類を一覧で出すボタン（健康診断など） ----------
 // config.js の tiles で docs: { folder } を持つボタン。給料明細と同じで、端末には一覧（ファイル名）だけ覚え、中身は保存しない
 let docs = {};
+let docsShown = '';
 
 const viewOf = (t) => t.view || (t.docs ? `docs:${t.label}` : undefined);
 
@@ -938,6 +988,7 @@ async function syncDocs(source) {
       .sort((a, b) => b.name.localeCompare(a.name, 'ja')); // 名前の大きい方（新しい年度）が上
   }
   docs = next;
+  docsShown = '';
   const names = {};
   for (const [label, files] of Object.entries(docs)) names[label] = files.map(({ id, name }) => ({ id, name }));
   await store.put('meta', names, 'docs');
@@ -1047,12 +1098,13 @@ function renderYukyu() {
 // config.js の tiles で personal: { folder, match } を持つボタン。その人のフォルダに当てはまるファイルがある時だけ出る
 let links = {};
 
-function pickFile(files, rule) {
+function pickFiles(files, rule) {
   const words = [].concat(rule.match);
   return files
     .filter((f) => words.some((w) => f.name.includes(w)) && !/backup|\.bak$/i.test(f.name) && !f.name.startsWith('~$'))
-    .sort((a, b) => b.name.localeCompare(a.name, 'ja'))[0]; // 名前の大きい方（26-27 > 25-26）＝新しい年度
+    .sort((a, b) => b.name.localeCompare(a.name, 'ja')); // 名前の大きい方（26-27 > 25-26）＝新しい年度
 }
+const pickFile = (files, rule) => pickFiles(files, rule)[0];
 
 // スマホでは Excel などのアプリで直接開く（ブラウザ経由だと「アプリで開き直す」の一手間が入るため）。
 // アプリが入っていなくて何も起きなかった時と、PC では、ブラウザで開く
@@ -1375,16 +1427,24 @@ function initViewer() {
 }
 
 // ---------- 起動 ----------
+let refreshing = false;
+let refreshedAt = 0;
+const REFRESH_MINUTES = 10; // 裏から戻ってきた時、これより古ければ読み直す
+
 async function refresh() {
-  const hasSaved = items.length > 0;
-  ui.welcome = null;
-  ui.gate = false;
-  applyView();
-  if (!navigator.onLine) {
-    setStatus(hasSaved ? 'オフライン（保存済みを表示）' : 'オフライン');
-    if (!hasSaved) showWelcome('電波のあるところで一度開くと、資格証が保存されます。', false);
-    return;
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    await refreshAll();
+    refreshedAt = Date.now();
+  } finally {
+    refreshing = false;
   }
+}
+
+// 資格証（端末に保存する）
+async function refreshCards() {
+  const hasSaved = items.length > 0;
   try {
     await sync(LOCAL ? local : graph);
     if (!items.length) showWelcome('表示できる資格証がまだありません。', false);
@@ -1402,48 +1462,46 @@ async function refresh() {
       if (!hasSaved) showWelcome(`読み込めませんでした。\n${e.message}`, false);
     }
   }
-  // 給料明細は資格証とは別に確かめる（資格証のフォルダが無い人にも出す）
-  try {
-    await syncMeisai(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
+}
+
+async function refreshAll() {
+  const hasSaved = items.length > 0;
+  const source = LOCAL ? local : graph;
+  ui.welcome = null;
+  ui.gate = false;
+  applyView();
+  if (!navigator.onLine) {
+    setStatus(hasSaved ? 'オフライン（保存済みを表示）' : 'オフライン');
+    if (!hasSaved) showWelcome('電波のあるところで一度開くと、資格証が保存されます。', false);
+    return;
   }
-  updatePreview(); // 「ほかの人の画面を見る」は、個人フォルダの並びが分かった時点で出す（後ろの読み込みを待たない）
+  // 人が変わっていたら、前の人の保存分を先に消す（この後は並べて読むので、途中で消さないように）
+  let loggedIn = true;
   try {
-    await syncYukyu(LOCAL ? local : graph);
+    const person = await source.person();
+    if ((await store.get('meta', 'person')) !== person) await clearSaved();
+    await store.put('meta', person, 'person');
   } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
+    loggedIn = false;
   }
-  try {
-    await syncDocs(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
-  try {
-    await syncLinks(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
-  try {
-    await syncSharedDocs(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
-  try {
-    await syncShuccho(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
-  try {
-    await syncGenba(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
-  try {
-    await syncCalendar(LOCAL ? local : graph);
-  } catch (e) {
-    if (!(e instanceof NeedLogin)) console.error(e);
-  }
+  // 資格証とは別に、ほかのボタンの分も確かめる（資格証のフォルダが無い人にも出す）。互いに待たず、並べて読む
+  const step = (label, fn) => fn(source).then(() => noteError(label), (e) => {
+    if (e instanceof NeedLogin) return;
+    console.error(e);
+    noteError(label, e);
+  });
+  const rest = loggedIn ? [
+    // 「ほかの人の画面を見る」は、個人フォルダの並びが分かった時点で出す（後ろの読み込みを待たない）
+    step('給料明細', syncMeisai).then(updatePreview),
+    step('有給', syncYukyu),
+    step('書類', syncDocs),
+    step('月報・シフト', syncLinks),
+    step('会社カレンダー', syncSharedDocs),
+    step('出張精算', syncShuccho),
+    step('現場フォルダ', syncGenba),
+    step('自分の予定', syncCalendar),
+  ] : [];
+  await Promise.all([refreshCards(), ...rest]);
   updatePreview();
 }
 
@@ -1614,6 +1672,12 @@ async function main() {
   }
   await refresh();
   window.addEventListener('online', refresh);
+  // スマホではアプリを閉じずに裏へ回すので、戻ってきた時に古くなっていたら読み直す（シフトの変更・日付の変わり目）
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    applyView(); // 「今日：○○」を今日の分にする
+    if (Date.now() - refreshedAt > REFRESH_MINUTES * 60000 && $('viewer').hidden) refresh();
+  });
 
   const m = location.hash.match(/^#v=(\d+)$/); // 確認用：#v=番号 でそのカードを開く
   if (m && items[+m[1]]) { showView('shikaku', true); openViewer(items[+m[1]]); }

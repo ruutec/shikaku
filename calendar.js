@@ -52,7 +52,7 @@ async function calLoad(source, y, m) {
     cal.clients = {};
     for (const row of (await source.shiftClients()) || []) if (row[0]) cal.clients[String(row[0]).trim()] = String(row[1] || '').trim();
   }
-  const values = await source.shiftMonth(m);
+  const values = await source.shiftMonth(m, y);
   if (!values) throw new Error('シフト表が見つかりません');
   const p = calParse(values, person);
   // シフト表は年度ごとの1冊なので、同じ「12月」でも年が違えば、その月の表は無い
@@ -75,6 +75,7 @@ async function syncCalendar(source) {
   const t = calToday();
   await calLoad(source, t.y, t.m);
   if (cal.shown) { cal.shown = ''; }
+  if (genba.key === 'root') renderGenbaRoot(); // 今日の現場・現場名が分かったので出し直す
   applyView();
 }
 

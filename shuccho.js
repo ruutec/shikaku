@@ -261,8 +261,9 @@ async function shucchoLoadShift(source) {
   const person = await source.person();
   const now = new Date();
   try {
-    const months = [new Date(now.getFullYear(), now.getMonth() - 1, 1).getMonth() + 1, now.getMonth() + 1];
-    const [names, ...sheets] = await Promise.all([source.shiftClients(), ...months.map((m) => source.shiftMonth(m))]);
+    // 先月と今月。年も渡して、年度替わりの前後でもその年の表を読む
+    const months = [new Date(now.getFullYear(), now.getMonth() - 1, 1), now].map((d) => [d.getMonth() + 1, d.getFullYear()]);
+    const [names, ...sheets] = await Promise.all([source.shiftClients(), ...months.map(([m, y]) => source.shiftMonth(m, y))]);
     if (!sheets.some(Boolean)) throw new Error('シフト表が見つかりません');
     const clients = {};
     for (const row of names || []) if (row[0]) clients[String(row[0]).trim()] = String(row[1] || '').trim();
@@ -275,6 +276,7 @@ async function shucchoLoadShift(source) {
     shuccho.shift = shucchoShiftRuns(days);
     shuccho.shiftState = 'ok';
     await store.put('meta', { shift: shuccho.shift, sites: shuccho.sites, myDays: shuccho.myDays }, 'shucchoShift');
+    if (genba.key === 'root') renderGenbaRoot(); // 現場名が分かったので出し直す
   } catch (e) {
     shuccho.shiftState = e instanceof NeedLogin ? '' : (e.message || '読めませんでした');
     if (shuccho.mode === 'list') renderShucchoList();
