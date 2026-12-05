@@ -3,9 +3,10 @@
 const CFG = window.APP_CONFIG;
 const PARAMS = new URLSearchParams(location.search);
 const LOCAL = PARAMS.has('local'); // 開発用：ログインせず、serve.py 経由で同期フォルダを読む
-// 試作の画面を出す合図：アドレスに ?trial を付けて開くと、その端末で出るようになる（?trial=off で戻す）
+// 試作の画面を出す合図：右上メニューの「試作の画面を出す」（全員の個人フォルダが見える人にだけ出る）か、
+// アドレスに ?trial を付けて開くと、その端末で出るようになる（?trial=off で戻す）
 if (PARAMS.has('trial')) localStorage.setItem('trial', PARAMS.get('trial') === 'off' ? '' : '1');
-const TRIAL = LOCAL || localStorage.getItem('trial') === '1';
+let TRIAL = LOCAL || localStorage.getItem('trial') === '1';
 const SCOPES = ['Files.Read.All'];
 const WRITE_SCOPES = ['Files.ReadWrite.All']; // 出張精算の保存の時だけ使う（本人が書ける場所にしか書けない）
 const FACE_LONG = 2000; // 保存する画像の長辺(px)
@@ -1265,6 +1266,8 @@ function setPreview(name) {
 function updatePreview() {
   const as = sessionStorage.getItem(PREVIEW_KEY);
   $('previewBtn').hidden = (graph.people || []).length < 2;
+  $('trialBtn').hidden = LOCAL || ((graph.people || []).length < 2 && !TRIAL);
+  $('trialBtn').textContent = TRIAL ? '試作の画面を隠す' : '試作の画面を出す';
   const bar = $('previewBar');
   bar.hidden = !as;
   bar.textContent = '';
@@ -1664,6 +1667,14 @@ async function main() {
   $('reloadBtn').addEventListener('click', () => { $('menu').hidden = true; refresh(); });
   $('welcomeLogin').addEventListener('click', () => graph.login());
   $('previewBtn').addEventListener('click', showPeople);
+  $('trialBtn').addEventListener('click', () => {
+    TRIAL = !TRIAL;
+    localStorage.setItem('trial', TRIAL ? '1' : '');
+    $('menu').hidden = true;
+    updatePreview();
+    renderTiles();
+    applyView();
+  });
   if ('caches' in window) { // メニューのいちばん下に版を出す（届いているかを聞く時用）
     caches.keys().then((keys) => {
       $('verText').textContent = `版：${keys.map((k) => k.replace('shikaku-shell-', '')).join(', ') || '−'}`;
