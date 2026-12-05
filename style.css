@@ -314,3 +314,50 @@ main[hidden] { display: none; }
 .gb-crumb + .rows, .gb-full + .rows { margin-top: 12px; }
 .cal-genba { margin-top: 12px; }
 .face-count { align-self: center; min-width: 96px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ---------- 月報を書く（試作） ---------- */
+.gp-trial { margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; font-size: 13px; font-weight: 700; background: #fbe3c0; color: #7a4a05; }
+.gp-card { border: 2px solid var(--accent); }
+.gp-date { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 800; }
+.gp-badge { padding: 2px 10px; border-radius: 12px; background: var(--accent); color: var(--panel); font-size: 13px; }
+.gp-site { margin: 4px 0 12px; font-size: 15px; color: var(--sub); }
+.gp-usual { display: block; width: 100%; margin-top: 0; min-height: 76px; font-size: 24px; }
+.gp-usual small { display: block; font-size: 13px; font-weight: 400; }
+.gp-more { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.gp-more button {
+  min-height: 48px; padding: 0 4px; border-radius: 10px; background: none;
+  border: 1px solid var(--line); color: var(--accent); font-size: 14px; font-weight: 700;
+}
+.gp-done { margin: 6px 0 0; font-size: 22px; font-weight: 800; }
+.gp-sub { margin: 6px 0 0; font-size: 15px; color: var(--sub); }
+.gp-sub.warn { margin-bottom: 10px; color: var(--danger); font-weight: 700; }
+.gp-ok { margin: 0 0 8px; font-size: 14px; font-weight: 700; color: var(--accent); }
+.gp-step { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.gp-step-label { flex: 0 0 2.6em; font-size: 15px; color: var(--sub); }
+.gp-pm {
+  flex: 0 0 56px; height: 56px; border-radius: 28px; border: 1px solid var(--line);
+  background: var(--bg); font-size: 26px; font-weight: 700; line-height: 1;
+}
+.gp-pm:active { background: var(--line); }
+.gp-time { flex: 1; text-align: center; font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.gp-night { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 15px; }
+#geppo input[type="text"] {
+  width: 100%; min-height: 50px; padding: 8px 12px; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+}
+.gp-form .gp-sub { font-weight: 700; color: var(--text); }
+.gp-todo button { min-height: 44px; font-size: 15px; font-weight: 700; border-color: var(--danger); color: var(--danger); }
+.gp-line {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 8px 14px;
+  text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line);
+}
+.gp-line:last-child { border-bottom: 0; }
+.gp-d { flex: 0 0 4.6em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gp-line.w0 .gp-d { color: var(--danger); }
+.gp-line.w6 .gp-d { color: var(--accent); }
+.gp-line.today .gp-d { font-weight: 800; }
+.gp-p { flex: 1; min-width: 0; font-size: 14px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-s { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.gp-line.rest .gp-s { font-weight: 400; color: var(--sub); }
+.gp-line.todo .gp-s, .gp-line.half .gp-s { color: var(--danger); }
+.gp-line.pick { box-shadow: inset 4px 0 0 var(--accent); }

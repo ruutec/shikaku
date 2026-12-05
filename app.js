@@ -3,6 +3,9 @@
 const CFG = window.APP_CONFIG;
 const PARAMS = new URLSearchParams(location.search);
 const LOCAL = PARAMS.has('local'); // 開発用：ログインせず、serve.py 経由で同期フォルダを読む
+// 試作の画面を出す合図：アドレスに ?trial を付けて開くと、その端末で出るようになる（?trial=off で戻す）
+if (PARAMS.has('trial')) localStorage.setItem('trial', PARAMS.get('trial') === 'off' ? '' : '1');
+const TRIAL = LOCAL || localStorage.getItem('trial') === '1';
 const SCOPES = ['Files.Read.All'];
 const WRITE_SCOPES = ['Files.ReadWrite.All']; // 出張精算の保存の時だけ使う（本人が書ける場所にしか書けない）
 const FACE_LONG = 2000; // 保存する画像の長辺(px)
@@ -374,6 +377,50 @@ const graph = {
     });
   },
 
+  // 月報を書く：本人の今年度の出勤簿（xlsx）。無ければ null
+  geppoBook() {
+    const person = this.person();
+    return memo(`geppoBook:${person}`, 300000, async () => {
+      const files = await this.personalFiles(person, '月報');
+      const f = files && pickFile(files.filter((x) => /\.xlsx$/i.test(x.name)), { match: ['出勤簿'] });
+      return f ? { name: f.name, at: `/drives/${f.parentReference.driveId}/items/${f.id}` } : null;
+    });
+  },
+
+  // 出勤簿の1か月ぶん（7〜37行目の 始1・終1・越・始2・終2・越・現場名・受注先・備考・実働）。
+  // 出勤簿は年度ごとの1冊（26-27 なら 2026年7月〜2027年6月）で、その外の月は { none: true }
+  async geppoMonth(month, year) {
+    const f = await this.geppoBook();
+    if (!f) return null;
+    const start = /^(\d\d)-\d\d/.exec(f.name);
+    if (!start || year !== 2000 + Number(start[1]) + (month >= 7 ? 0 : 1)) return { none: true };
+    const r = await this.get(`${f.at}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='AD7:BG37')?$select=values`);
+    if (!r) return { none: true };
+    return { rows: r.values.map((v) => [0, 1, 2, 3, 4, 5, 6, 13, 17, 29].map((c) => v[c])) }; // AD〜AI・AJ・AQ・AU・BG
+  },
+
+  // その日の行（6＋日）の 始・終・越×2 と、変わった時だけ備考を書く。ほかのセルには触らない
+  async geppoSave(month, year, day, row) {
+    const f = await this.geppoBook();
+    const start = f && /^(\d\d)-\d\d/.exec(f.name);
+    if (!start || year !== 2000 + Number(start[1]) + (month >= 7 ? 0 : 1)) throw new Error('出勤簿が見つかりません');
+    const sheet = `${f.at}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')`;
+    const put = async (address, values) => {
+      let res;
+      try {
+        res = await this.send('PATCH', `${sheet}/range(address='${address}')`, JSON.stringify({ values }), 'application/json');
+      } catch (e) {
+        if (/Graph 423/.test(e.message)) throw new Error('出勤簿がほかで開かれていて書けません。閉じてから、もう一度押してください');
+        throw e;
+      }
+      if (res.status === 409) throw new Error('出勤簿がほかで開かれていて書けません。閉じてから、もう一度押してください');
+    };
+    const v = (x) => (x == null ? '' : x);
+    const r = 6 + day;
+    await put(`AD${r}:AI${r}`, [[v(row.s1), v(row.e1), row.o1 ? '✔' : '', v(row.s2), v(row.e2), row.o2 ? '✔' : '']]);
+    if (row.note !== row.noteWas) await put(`AU${r}`, [[row.note]]);
+  },
+
   async shucchoSave(person, name, blob, replace) {
     const dir = await this.personalDir(person);
     if (!dir) throw new Error('個人フォルダが見つかりません');
@@ -506,6 +553,15 @@ const local = {
   async shiftClients() {
     const res = await fetch('_local/shift?month=DATA');
     return res.ok ? res.json() : null;
+  },
+  // 月報を書く：本人の出勤簿の1か月ぶん（確認用：保存先は serve.py が _dev\保存テスト の写しに振り替える）
+  async geppoMonth(month, year) {
+    const res = await fetch(`_local/geppo?month=${month}&year=${year}`);
+    return res.ok ? res.json() : null;
+  },
+  async geppoSave(month, year, day, row) {
+    const res = await fetch(`_local/geppo-save?month=${month}&year=${year}&day=${day}`, { method: 'POST', body: JSON.stringify(row) });
+    if (!res.ok) throw new Error(`保存 ${res.status}`);
   },
   async shucchoSave(person, name, blob) {
     const q = `root=kojin&person=${encodeURIComponent(person)}&sub=${encodeURIComponent(SHUCCHO_DIR)}`;
@@ -676,7 +732,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar', genba: 'genba' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar', genba: 'genba', geppo: 'geppo' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -695,6 +751,7 @@ function applyView() {
   shucchoApply();
   calApply();
   genbaApply();
+  geppoApply();
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {
@@ -724,6 +781,7 @@ function renderTiles() {
   const box = $('tiles');
   box.textContent = '';
   for (const t of CFG.tiles || []) {
+    if (t.trial && !TRIAL) continue; // 試作の画面は、?trial を付けて開いた端末と PC の確認用（?local）でだけ出す
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
     if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
