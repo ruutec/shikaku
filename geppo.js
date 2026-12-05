@@ -185,7 +185,7 @@ async function gpSave(row) {
     const data = await source.geppoMonth(m, y);
     if (data) gpSet(key, data);
     gp.form = null;
-    gp.saved = d;
+    gp.saved = row.s1 == null && row.s2 == null ? 0 : d;
   } catch (e) {
     console.error(e);
     gp.err = e instanceof NeedLogin ? 'ログインし直してください' : `保存できませんでした（${e.message}）`;
@@ -243,6 +243,14 @@ function gpForm() {
   box.append(el('div', { class: 'sc-actions' },
     el('button', { class: 'sc-preview', onclick: () => { gp.form = null; gp.err = ''; renderGeppo(); } }, 'やめる'),
     el('button', { class: 'primary', onclick: () => gpSave(gpFormRow()) }, '保存')));
+  // 入れ間違えた日を空に戻す（時間だけ。備考と、シフト表から入る現場名はそのまま）
+  const cur = gpGet(gp.y, gp.m, gp.pick);
+  if (cur.s1 != null || cur.e1 != null || cur.s2 != null || cur.e2 != null) {
+    box.append(el('button', {
+      class: 'sc-link danger',
+      onclick: () => { if (confirm(`${gp.m}/${gp.pick} の時間を消します。よろしいですか？`)) gpSave({ s1: null, e1: null, o1: false, s2: null, e2: null, o2: false }); },
+    }, 'この日の時間を消す'));
+  }
   if (f.focus) setTimeout(() => note.focus(), 0);
   return box;
 }
