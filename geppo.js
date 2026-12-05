@@ -90,17 +90,11 @@ function gpHourText(h) {
   return `${Math.round(h * 100) / 100}時間`;
 }
 
-// 「いつもどおり」の時間：その日より前で、いちばん近い入力済みの日の1回目。無ければ 8時〜17時
+// 「いつもどおり」の時間：8時〜17時で固定（るー・2026-12-06。前の日の時間を引き継ぐと、残業した次の日に押し間違える）
+const GP_USUAL = { s1: 8, e1: 17 };
+
 function gpUsual() {
-  const prev = new Date(gp.y, gp.m - 2, 1);
-  const spans = [[gp.y, gp.m, gp.pick - 1], [prev.getFullYear(), prev.getMonth() + 1, 31]];
-  for (const [y, m, from] of spans) {
-    for (let d = from; d >= 1; d--) {
-      const r = gpGet(y, m, d);
-      if (!r.kind && gpFull(r.s1, r.e1) && !r.o1) return { s1: r.s1, e1: r.e1 };
-    }
-  }
-  return { s1: 8, e1: 17 };
+  return { ...GP_USUAL };
 }
 
 async function gpLoad(y, m) {
@@ -136,10 +130,6 @@ async function gpShow() {
   try {
     await gpLoad(gp.y, gp.m);
     gp.state = '';
-    // 今月まだ1日も入れていない時は、「いつもどおり」の時間を先月から拾う
-    const prev = new Date(gp.y, gp.m - 2, 1);
-    const pk = `${prev.getFullYear()}-${prev.getMonth() + 1}`;
-    if (!gp.months[pk]) gpLoad(prev.getFullYear(), prev.getMonth() + 1).then(() => { if (gp.shown === key && !gp.form) renderGeppo(); }).catch(() => {});
   } catch (e) {
     console.error(e);
     gp.state = e instanceof NeedLogin ? 'ログインし直してください' : `読めませんでした（${e.message}）`;
