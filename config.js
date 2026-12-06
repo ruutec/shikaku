@@ -48,6 +48,8 @@ window.APP_CONFIG = {
   // 現場フォルダ：シフト表の略称 → 案件フォルダ の対応表と、ドキュメントの一番上のアドレス
   genbaMap: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/05_アプリ用データ/現場フォルダ対応.json",
   genbaRoot: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents",
+  // 休みの希望：OK を出す人の氏名（approver）と、知らせのメールの宛先（mail）を書いた json。宛先を外に出さないよう SharePoint に置く
+  kibouConf: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/05_アプリ用データ/休み希望.json",
   // 資格証フォルダ（この下に 氏名フォルダ が並ぶ）
   folderUrl: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/03_資格/01_インテック",
   // 氏名フォルダの中で表示する場所。only があるフォルダは、名前にその語を含むファイルだけ出す

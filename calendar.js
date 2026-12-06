@@ -100,6 +100,7 @@ async function syncCalendar(source) {
   await calLoad(source, t.y, t.m);
   if (cal.shown) { cal.shown = ''; }
   mn.shown = ''; // みんなの予定も出し直す
+  mnSync(source); // 休みの希望の設定を読む（OK を出す人には来月の分も）
   if (genba.key === 'root') renderGenbaRoot(); // 今日の現場・現場名が分かったので出し直す
   applyView();
 }

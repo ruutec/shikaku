@@ -8,6 +8,7 @@ const LOCAL = PARAMS.has('local'); // 開発用：ログインせず、serve.py 
 if (PARAMS.has('trial')) localStorage.setItem('trial', PARAMS.get('trial') === 'off' ? '' : '1');
 let TRIAL = LOCAL || localStorage.getItem('trial') === '1';
 const SCOPES = ['Files.Read.All'];
+const MAIL_SCOPES = ['Mail.Send']; // 休みの希望を出した時の知らせ（本人のアカウントから決まった文面を送る）だけに使う
 const WRITE_SCOPES = ['Files.ReadWrite.All']; // 出張精算の保存の時だけ使う（本人が書ける場所にしか書けない）
 const FACE_LONG = 2000; // 保存する画像の長辺(px)
 const THUMB_LONG = 640;
@@ -123,10 +124,10 @@ const graph = {
   },
 
   // 書き込み（出張精算の保存・取り消し）。409 は呼び出し側で見る
-  async send(method, path, body, type) {
+  async send(method, path, body, type, scopes = WRITE_SCOPES) {
     const res = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
       method,
-      headers: { Authorization: `Bearer ${await this.token(WRITE_SCOPES)}`, ...(type ? { 'Content-Type': type } : {}) },
+      headers: { Authorization: `Bearer ${await this.token(scopes)}`, ...(type ? { 'Content-Type': type } : {}) },
       body,
     });
     if (res.status === 401) throw new NeedLogin();
@@ -373,6 +374,25 @@ const graph = {
   },
   shiftAt: {}, // '2026-12' → その月のシートの場所（書く時に使う）
 
+  // 休みの希望の設定（OK を出す人の氏名と、知らせのメールの宛先）。無ければ null
+  kibouConf() {
+    return memo('kibouConf', 600000, async () => {
+      if (!CFG.kibouConf) return null;
+      const b64 = btoa(unescape(encodeURIComponent(CFG.kibouConf)))
+        .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+      const item = await this.get(`/shares/u!${b64}/driveItem`);
+      return item && item['@microsoft.graph.downloadUrl'] ? (await fetch(item['@microsoft.graph.downloadUrl'])).json() : null;
+    });
+  },
+
+  // ログインした人のアカウントから、決まった文面のメールを1通送る
+  async sendMail(to, subject, text) {
+    if (sessionStorage.getItem('previewAs')) throw new Error('ほかの人の画面を表示中（確認用）は送れません');
+    const message = { subject, body: { contentType: 'Text', content: text }, toRecipients: [{ emailAddress: { address: to } }] };
+    const res = await this.send('POST', '/me/sendMail', JSON.stringify({ message, saveToSentItems: true }), 'application/json', MAIL_SCOPES);
+    if (!res.ok) throw new Error(`Graph ${res.status}`);
+  },
+
   // みんなの予定から書く時の選択肢：シフト表のマスのプルダウンと同じ一覧（BV40:BV67。現場の表示名と、公休・欠勤・有給・振替）
   shiftChoices(month, year) {
     return memo(`shiftChoices:${year}-${month}`, 300000, async () => {
@@ -567,6 +587,17 @@ const local = {
     const res = await fetch(`_local/shift?month=${month}&year=${year}&part=choices`);
     if (!res.ok) throw new Error('シフト表が見つかりません');
     return (await res.json()).map((v) => String(v[0] == null ? '' : v[0]).trim()).filter(Boolean);
+  },
+  async kibouConf() {
+    const at = decodeURI(CFG.kibouConf || '').split('Shared Documents/').pop();
+    const cut = at.lastIndexOf('/');
+    const res = await fetch(`_local/file?root=doc&path=${encodeURIComponent(at.slice(0, cut))}&name=${encodeURIComponent(at.slice(cut + 1))}`);
+    return res.ok ? res.json() : null;
+  },
+  // 確認用：メールは送らず、serve.py が _dev\保存テスト\メール.txt に書き足す
+  async sendMail(to, subject, text) {
+    const res = await fetch('_local/mail', { method: 'POST', body: JSON.stringify({ to, subject, text }) });
+    if (!res.ok) throw new Error(`メール ${res.status}`);
   },
   async shiftSave(month, year, cell) {
     const res = await fetch(`_local/shift-save?month=${month}&year=${year}`, { method: 'POST', body: JSON.stringify(cell) });
@@ -818,6 +849,8 @@ function applyView() {
   if (count) count.textContent = items.length ? `${items.length}件` : '';
   const todayText = $('tileSub-calendar');
   if (todayText) todayText.textContent = calTodayText();
+  const wishes = $('tileSub-minna');
+  if (wishes) wishes.textContent = mnTileText() || (CFG.tiles.find((t) => t.view === 'minna') || {}).sub || '';
   const todaySite = $('tileSub-genba');
   if (todaySite) todaySite.textContent = genbaTodayText();
   const left = $('tileSub-yukyu');

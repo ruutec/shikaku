@@ -392,7 +392,26 @@ main[hidden] { display: none; }
 .mn-c.today { box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent); }
 .mn-c.pick { box-shadow: inset 2px 0 0 var(--text), inset -2px 0 0 var(--text); }
 .mn-table tr.me .mn-c.work { background: #dbe8fb; }
+.mn-table .mn-c.wish, .mn-table tr.me .mn-c.wish { background: #e7d5fb; color: #4b1d8a; }
+.mn-c.wish small { color: inherit; font-weight: 700; }
+.mn-c.fixed small { color: inherit; font-weight: 800; font-size: 12px; }
 .mn-table .mn-c.edit { box-shadow: inset 0 0 0 3px #e08a00; }
+.mn-wishes { margin-top: 12px; padding: 10px 12px; border-radius: 14px; border: 2px solid #8a4fd6; background: var(--panel); }
+.mn-wishes-title { margin: 0 0 4px; font-size: 14px; font-weight: 800; color: #8a4fd6; }
+.mn-wish-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.mn-wish-who { flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; }
+.mn-wish-who b { display: block; font-size: 15px; }
+.mn-wish-who small { display: block; font-size: 12px; color: var(--sub); }
+.mn-wish-btns { display: flex; gap: 6px; flex: none; }
+.mn-wish-btns button { min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 13px; font-weight: 700; white-space: nowrap; }
+.mn-wish-btns button.ok { border-color: #8a4fd6; background: #8a4fd6; color: #fff; }
+.mn-wish-open { display: block; width: 100%; margin-top: 12px; min-height: 48px; border-radius: 12px; border: 2px solid #8a4fd6; background: var(--panel); color: var(--text); font-size: 15px; font-weight: 700; }
+.mn-wishbox { margin-top: 12px; padding: 12px 14px; border-radius: 14px; border: 2px solid #8a4fd6; background: var(--panel); }
+.mn-wishbox p { margin: 0; font-size: 15px; font-weight: 700; }
+.mn-wish-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.mn-wish-kinds button { min-height: 64px; padding: 4px 2px; border: 0; border-radius: 12px; background: #8a4fd6; color: #fff; font-size: 17px; font-weight: 800; }
+.mn-wish-kinds small { display: block; font-size: 11px; font-weight: 400; }
+.mn-fixed-note { margin: 0 0 10px; padding: 8px 12px; border-radius: 10px; font-size: 13px; font-weight: 700; background: #f6d5d2; color: #7a1610; }
 .mn-write { margin: 6px 0 0 auto; min-height: 36px; text-decoration: none; font-weight: 700; }
 .mn-writing {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 8px 8px 14px;
@@ -426,6 +445,8 @@ main[hidden] { display: none; }
   .mn-c.swap { background: #5a3d0d; color: #ffe6bd; }
   .mn-c.off { background: #333a45; color: #e2e6ec; }
   .mn-table tr.me .mn-c.work { background: #23477a; }
+  .mn-table .mn-c.wish, .mn-table tr.me .mn-c.wish { background: #4a2480; color: #f0e2ff; }
+  .mn-wishes-title { color: #c9a4ff; }
 }
 .mn-group { margin-top: 12px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 .mn-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }

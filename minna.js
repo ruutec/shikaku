@@ -19,7 +19,188 @@ const mn = {
   busy: false, // 保存中
   err: '',
   saved: '', // 保存した直後の知らせ
+  conf: null, // 休みの希望の設定 { approver: OK を出す人の氏名, mail: 知らせの宛先 }
+  wish: 0, // 希望の種類を選んでいる日
 };
+
+// 休みの希望：本人が自分のマスの下の段（メモ）に「公休希望」などと入れる（現場はそのまま）→ OK を出す人にメールで知らせる
+// → OK なら「公休」＋〇（希望で取った休みの印。今までの書き方と同じ）か「有給」に変える。だめなら希望の字だけ消す
+const MN_WISH = /(公休|有給|休み)希望/;
+const mnWishOf = (memo) => (MN_WISH.exec(memo || '') || [''])[0];
+const mnFixed = (code, memo) => code === '公休' && /[〇○◯]/.test(memo || ''); // 希望で取った公休（動かさない）
+const mnCellOf = (all, i, d) => { const [code, memo] = [].concat((all.days[d] || [])[i] || ''); return { code, memo: memo || '' }; };
+const mnApprover = (all) => !!(mn.conf && all && all.own >= 0 && all.full && all.full[all.own] === mn.conf.approver);
+
+// 起動の時（syncCalendar から）：設定を読む。OK を出す人は、来月の分も読んでおく（希望は先の月に出ることが多い）
+async function mnSync(source) {
+  try {
+    mn.conf = mn.conf || await source.kibouConf();
+    const t = calToday();
+    if (mnApprover((cal.months[`${t.y}-${t.m}`] || {}).all)) {
+      const next = new Date(t.y, t.m, 1);
+      await calLoad(source, next.getFullYear(), next.getMonth() + 1);
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  if (!mn.edit && !mn.busy) { mn.shown = ''; applyView(); }
+}
+
+// 持っている月の中の、返事待ちの希望。[{ y, m, d, i, name, word }]
+function mnWishes() {
+  const out = [];
+  for (const [key, data] of Object.entries(cal.months)) {
+    if (!data.all || !data.all.rows) continue;
+    const [y, m] = key.split('-').map(Number);
+    for (const d of Object.keys(data.all.days).map(Number)) {
+      data.all.names.forEach((name, i) => {
+        const word = mnWishOf(mnCellOf(data.all, i, d).memo);
+        if (word) out.push({ y, m, d, i, name, word });
+      });
+    }
+  }
+  return out.sort((a, b) => new Date(a.y, a.m - 1, a.d) - new Date(b.y, b.m - 1, b.d));
+}
+
+// ホームのボタンの小さい字（OK を出す人にだけ）
+function mnTileText() {
+  const t = calToday();
+  if (!mnApprover((cal.months[`${t.y}-${t.m}`] || {}).all)) return '';
+  const n = mnWishes().length;
+  return n ? `休みの希望 ${n}件` : '';
+}
+
+// 1マスを書きかえる（希望を出す・取り消す・OK・だめ で使う）。読み直してから書くので、開きっぱなしの古い画面からでも合う
+async function mnPut(y, m, i, d, change) {
+  const source = LOCAL ? local : graph;
+  if (!LOCAL && sessionStorage.getItem('previewAs')) throw new Error('ほかの人の画面を表示中（確認用）は書けません');
+  if (!navigator.onLine) throw new Error('電波のあるところで、もう一度押してください');
+  await calLoad(source, y, m);
+  const all = (cal.months[`${y}-${m}`] || {}).all;
+  if (!all || !all.rows) throw new Error('この月のシフト表は、まだありません');
+  const was = mnCellOf(all, i, d);
+  const to = change(was);
+  if (!to) throw new Error('シフト表が変わっています。もう一度見てから押してください');
+  try {
+    await source.shiftSave(m, y, { row: all.rows[i], day: d, full: all.full[i], code: to.code, memo: to.memo, was });
+  } catch (e) {
+    if (!e.now) throw e;
+    await calPatch(y, m, i, d, e.now.code, e.now.memo);
+    throw new Error('ほかの人が先に変えていました。もう一度見てから押してください');
+  }
+  await calPatch(y, m, i, d, to.code, to.memo);
+  return { all, was, to };
+}
+
+// 決まった文面のメールで知らせる。送れたら true（宛先が無い・送れない時は false で、画面に「LINE で一言」と出す）
+async function mnMail(subject, lines) {
+  if (!mn.conf || !mn.conf.mail) return false;
+  try {
+    await (LOCAL ? local : graph).sendMail(mn.conf.mail, subject, `${lines.join('\n')}\n\n社員アプリ「みんなの予定」から自動で送っています。\nhttps://app.intec.link/`);
+    return true;
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+}
+
+async function mnRun(fn) {
+  if (mn.busy) return;
+  mn.busy = true;
+  mn.err = '';
+  mn.saved = '';
+  renderMinna();
+  try {
+    await fn();
+  } catch (e) {
+    console.error(e);
+    mn.err = e instanceof NeedLogin ? 'ログインし直してください' : `できませんでした（${e.message}）`;
+  }
+  mn.busy = false;
+  mn.wish = 0;
+  mn.shown = `${mn.y}-${mn.m}`;
+  renderMinna();
+  applyView(); // ホームの「休みの希望 ○件」も合わせる
+}
+
+// 本人：希望を出す（word＝公休希望・有給希望・休み希望）／取り消す（word＝''）
+function mnWish(d, word) {
+  const { y, m } = mn;
+  const day = `${m}/${d}（${CAL_WEEK[new Date(y, m - 1, d).getDay()]}）`;
+  return mnRun(async () => {
+    const own = ((cal.months[`${y}-${m}`] || {}).all || {}).own;
+    const { all, was } = await mnPut(y, m, own, d, (cur) => {
+      const rest = cur.memo.replace(MN_WISH, '').trim();
+      if (word && CAL_KIND[cur.code]) return null;
+      return { code: cur.code, memo: word ? `${rest} ${word}`.trim() : rest };
+    });
+    const name = all.full[own];
+    const who = mn.conf && mn.conf.approver ? `${mn.conf.approver.slice(0, 2)}さん` : '事務';
+    const self = mnApprover(all);
+    const sent = !self && (word
+      ? await mnMail(`【休みの希望】${name} ${day} ${word}`, [`${name} さんから、休みの希望が出ました。`, '', `日にち：${y}年${day}`, `希望　：${word === '休み希望' ? '休み（公休・有給のどちらでも）' : word.replace('希望', '')}`, `今の予定：${was.code || 'なし'}`])
+      : await mnMail(`【休みの希望の取り消し】${name} ${day}`, [`${name} さんが、${day} の休みの希望（${mnWishOf(was.memo)}）を取り消しました。`]));
+    if (!word) mn.saved = `${day}の希望を取り消しました。${sent ? `${who}にメールで知らせました。` : ''}`;
+    else if (self) mn.saved = `${day}に「${word}」と入れました。`;
+    else mn.saved = `${day}の「${word}」を出しました。${sent ? `${who}にメールで知らせました。` : 'メールの知らせは送れなかったので、LINE で一言お願いします。'}OK が出ると、予定が休みに変わります。`;
+  });
+}
+
+// OK を出す人：kind＝'公休'（〇を付ける）・'有給'・''（だめ＝希望の字だけ消す）
+function mnAnswer(w, kind) {
+  if (!kind && !confirm(`${w.name}さんの ${w.m}/${w.d} の「${w.word}」を、だめ（希望を消す）にします。よろしいですか？\n本人には知らせが行かないので、直接伝えてください。`)) return null;
+  return mnRun(async () => {
+    await mnPut(w.y, w.m, w.i, w.d, (cur) => {
+      if (!mnWishOf(cur.memo)) return null;
+      if (kind === '公休') return { code: '公休', memo: '〇' };
+      if (kind === '有給') return { code: '有給', memo: '' };
+      return { code: cur.code, memo: cur.memo.replace(MN_WISH, '').trim() };
+    });
+    mn.saved = kind ? `${w.name} ${w.m}/${w.d} を「${kind}」にしました${kind === '公休' ? '（〇付き）' : ''}` : `${w.name} ${w.m}/${w.d} の希望を消しました`;
+  });
+}
+
+// OK を出す人に出す、返事待ちの希望の一覧
+function mnWishList() {
+  const list = mnWishes();
+  if (!list.length) return '';
+  const box = el('div', { class: 'mn-wishes' }, el('p', { class: 'mn-wishes-title' }, `休みの希望 ${list.length}件（返事待ち）`));
+  for (const w of list) {
+    const week = CAL_WEEK[new Date(w.y, w.m - 1, w.d).getDay()];
+    const cur = mnCellOf(cal.months[`${w.y}-${w.m}`].all, w.i, w.d);
+    const ok = (kind, label) => el('button', { class: 'ok', onclick: () => mnAnswer(w, kind) }, label);
+    box.append(el('div', { class: 'mn-wish-row' },
+      el('button', { class: 'mn-wish-who', onclick: () => { mn.y = w.y; mn.m = w.m; mn.pick = w.d; mn.jump = true; mn.shown = ''; mnApply(); } },
+        el('b', {}, `${w.name}　${w.m}/${w.d}（${week}）`), el('small', {}, `${w.word}　今の予定：${cur.code || 'なし'}`)),
+      el('div', { class: 'mn-wish-btns' },
+        w.word === '有給希望' ? '' : ok('公休', w.word === '休み希望' ? '公休でOK' : 'OK'),
+        w.word === '公休希望' ? '' : ok('有給', w.word === '休み希望' ? '有給でOK' : 'OK'),
+        el('button', { onclick: () => mnAnswer(w, '') }, 'だめ'))));
+  }
+  return box;
+}
+
+// 本人：選んでいる日に、希望を出す・出した希望を取り消す
+function mnWishBox(all) {
+  const d = mn.pick;
+  const t = calToday();
+  if (all.own < 0 || !all.rows || new Date(mn.y, mn.m - 1, d) < new Date(t.y, t.m - 1, t.d)) return '';
+  const cur = mnCellOf(all, all.own, d);
+  const day = `${mn.m}/${d}（${CAL_WEEK[new Date(mn.y, mn.m - 1, d).getDay()]}）`;
+  const word = mnWishOf(cur.memo);
+  if (word) {
+    return el('div', { class: 'mn-wishbox on' }, el('p', {}, `${day}に「${word}」を出しています（返事待ち）`),
+      el('button', { class: 'sc-link', onclick: () => { if (confirm(`${day}の希望を取り消します。よろしいですか？`)) mnWish(d, ''); } }, '希望を取り消す'));
+  }
+  if (CAL_KIND[cur.code]) return ''; // もう休みの日
+  if (mn.wish !== d) {
+    return el('button', { class: 'mn-wish-open', onclick: () => { mn.wish = d; mn.saved = ''; mn.err = ''; renderMinna(); } }, `🙋 ${day}に休みの希望を出す`);
+  }
+  const pick = (w, label, sub) => el('button', { onclick: () => mnWish(d, w) }, label, el('small', {}, sub));
+  return el('div', { class: 'mn-wishbox' }, el('p', {}, `${day}の休みの希望（自分の分）`),
+    el('div', { class: 'mn-wish-kinds' }, pick('公休希望', '公休', '休みの日として'), pick('有給希望', '有給', '有給を使う'), pick('休み希望', 'どちらでも', 'おまかせ')),
+    el('button', { class: 'sc-link', onclick: () => { mn.wish = 0; renderMinna(); } }, 'やめる'));
+}
 
 // applyView から呼ばれる
 function mnApply() {
@@ -112,6 +293,8 @@ async function mnSave() {
   const e = mn.edit;
   const all = cal.months[`${y}-${m}`].all;
   const cell = { row: all.rows[e.i], day: e.d, full: all.full[e.i], code: e.code, memo: e.memo.trim(), was: e.was };
+  if (mnFixed(e.was.code, e.was.memo) && !mnFixed(cell.code, cell.memo)
+    && !confirm(`${all.names[e.i]}さんの ${m}/${e.d} は、希望で取った公休（〇）です。本当に動かしますか？`)) return;
   mn.busy = true;
   mn.err = '';
   renderMinna();
@@ -145,6 +328,7 @@ function mnEditCard(all) {
   card.append(el('p', { class: 'gp-site' }, `今：${e.was.code || '空'}${e.was.memo ? `（${e.was.memo}）` : ''}`));
   if (mn.busy) { card.append(el('p', { class: 'gp-sub' }, '保存しています…')); return card; }
   if (mn.err) card.append(el('p', { class: 'sc-err' }, mn.err));
+  if (mnFixed(e.was.code, e.was.memo)) card.append(el('p', { class: 'mn-fixed-note' }, '〇の付いた公休＝本人の希望で取った休みです。動かす時は、本人に確かめてください。'));
   const list = mn.choices[`${mn.y}-${mn.m}`] || [];
   const chips = el('div', { class: 'mn-choices' });
   const chip = (code, label) => chips.append(el('button', {
@@ -186,7 +370,7 @@ function mnTable(all) {
   const first = new Date(mn.y, mn.m - 1, 1).getDay();
   const mark = (d) => `${(first + d - 1) % 7 === 0 ? ' w0' : (first + d - 1) % 7 === 6 ? ' w6' : ''}`
     + `${mn.y === t.y && mn.m === t.m && d === t.d ? ' today' : ''}${mn.pick === d ? ' pick' : ''}`;
-  const pick = (d) => { mn.pick = d; mn.edit = null; mn.err = ''; mn.saved = ''; renderMinna(); };
+  const pick = (d) => { mn.pick = d; mn.edit = null; mn.wish = 0; mn.err = ''; mn.saved = ''; renderMinna(); };
   const head = el('tr', {}, el('th', { class: 'mn-corner' }));
   for (let d = 1; d <= last; d++) {
     head.append(el('th', { class: `mn-d${mark(d)}`, 'data-d': String(d), onclick: () => pick(d) },
@@ -200,7 +384,8 @@ function mnTable(all) {
       const [code, memo] = [].concat((all.days[d] || [])[i] || '');
       const kind = CAL_KIND[code] || (code ? 'work' : 'none');
       const editing = mn.edit && mn.edit.i === i && mn.edit.d === d;
-      tr.append(el('td', { class: `mn-c ${kind}${mark(d)}${editing ? ' edit' : ''}`, onclick: () => (mn.write ? mnEdit(i, d) : pick(d)) },
+      const flag = mnWishOf(memo) ? ' wish' : mnFixed(code, memo) ? ' fixed' : '';
+      tr.append(el('td', { class: `mn-c ${kind}${flag}${mark(d)}${editing ? ' edit' : ''}`, onclick: () => (mn.write ? mnEdit(i, d) : pick(d)) },
         el('span', { class: 'mn-code' }, code || ''), memo ? el('small', {}, memo) : ''));
     }
     body.append(tr);
@@ -228,6 +413,7 @@ function renderMinna() {
   }
   if (!data.all) return;
 
+  if (mnApprover(data.all)) box.append(mnWishList());
   if (mn.write) {
     box.append(el('div', { class: 'mn-writing' }, el('span', {}, '書くモード：変えたいマスを押してください'),
       el('button', { onclick: () => mnWrite(false) }, 'おわる')));
@@ -241,6 +427,7 @@ function renderMinna() {
   wrap.scrollLeft = col ? col.offsetLeft - wrap.querySelector('.mn-corner').offsetWidth - 4 : mn.jump ? 0 : left;
   mn.jump = false;
 
+  if (mn.busy && !mn.edit) box.append(el('p', { class: 'cal-state' }, '書いています…'));
   if (mn.saved) box.append(el('p', { class: 'gp-ok mn-saved' }, mn.saved));
   if (mn.edit) {
     box.append(mnEditCard(data.all));
@@ -250,6 +437,7 @@ function renderMinna() {
     const groups = mnGroups(data.all, mn.pick);
     const count = (kinds) => groups.filter((g) => kinds.includes(g.kind)).reduce((n, g) => n + g.people.length, 0);
     const w = CAL_WEEK[new Date(mn.y, mn.m - 1, mn.pick).getDay()];
+    if (!mn.write && !mn.busy) box.append(mnWishBox(data.all));
     box.append(el('p', { class: 'cal-sum' }, `${mn.m}/${mn.pick}（${w}）　出勤 ${count(['work'])}人　休み ${count(['rest', 'paid', 'swap', 'off'])}人`));
     for (const g of groups) {
       const site = shuccho.sites[g.code];
