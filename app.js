@@ -786,6 +786,7 @@ function renderTiles() {
     if (t.view === 'meisai' && !meisai.length) continue; // 明細が無い人には出さない
     if (t.view === 'yukyu' && !yukyu) continue; // 有給のデータが無い人には出さない
     if (t.view === 'shuccho' && !shuccho.ready) continue; // 個人フォルダ（保存先）が無い人には出さない
+    if (t.view === 'geppo' && !links.geppo) continue; // 出勤簿（xlsx）が無い人には出さない
     if (t.docs && !(docs[t.label] || []).length) continue; // その書類が無い人には出さない
     if (t.sharedDoc && !sdocs[t.label]) continue; // その書類が無い（見られない）人には出さない
     if (t.view === 'genba' && !Object.keys(genbaSites()).length && !Object.keys(genba.index).length) continue; // 現場フォルダを読めない人には出さない
@@ -1199,6 +1200,9 @@ async function syncLinks(source) {
     const f = files && pickFile(files, rule);
     if (f) next[t.label] = { web: f.webUrl, direct: f.directUrl || '', mode: rule.mode || '' };
   }
+  // 「月報を書く」を出すかどうか（出勤簿の xlsx がある人だけ）
+  const books = await source.personalFiles(person, '月報');
+  if (books && pickFile(books.filter((x) => /\.xlsx$/i.test(x.name)), { match: ['出勤簿'] })) next.geppo = true;
   links = next;
   await store.put('meta', links, 'links');
   renderTiles();
@@ -1266,7 +1270,7 @@ function setPreview(name) {
 function updatePreview() {
   const as = sessionStorage.getItem(PREVIEW_KEY);
   $('previewBtn').hidden = (graph.people || []).length < 2;
-  $('trialBtn').hidden = LOCAL || ((graph.people || []).length < 2 && !TRIAL);
+  $('trialBtn').hidden = LOCAL || !(CFG.tiles || []).some((t) => t.trial) || ((graph.people || []).length < 2 && !TRIAL);
   $('trialBtn').textContent = TRIAL ? '試作の画面を隠す' : '試作の画面を出す';
   const bar = $('previewBar');
   bar.hidden = !as;

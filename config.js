@@ -7,6 +7,7 @@ window.APP_CONFIG = {
   // ホーム画面に並べるボタン。上から順に並ぶ。足すときは1行足して deploy.py
   //   外へ飛ぶだけ    … { icon: "絵文字", label: "名前", url: "https://…" }
   //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho・calendar・genba・geppo）
+  //   「月報を書く」（geppo）は、個人フォルダの 月報 に出勤簿（xlsx）がある人にだけ出る
   //   給料明細のボタンは、その人の個人フォルダに明細がある時だけ出る
   //   個人フォルダのファイルを開く … { icon: "絵文字", label: "名前", personal: { folder: "フォルダ名", match: ["名前に含む語"] } }
   //     （当てはまるファイルのうち、名前がいちばん大きいもの＝新しい年度を開く。backup は除く。無い人には出ない）
@@ -20,12 +21,13 @@ window.APP_CONFIG = {
   //   sub: "小さい説明" を足すと、名前の下に出る
   //   trial: true を足すと、試作の画面になる。右上メニューの「試作の画面を出す」を押した端末（押せるのは全員の個人フォルダが見える人）と、
   //     アドレスに ?trial を付けて開いた端末、PC の確認用（?local）にだけ出る。社員のスマホには出ない
+  //     （今は試作のボタンは無い。trial: true のボタンが1つも無い間は、メニューの「試作の画面を出す」も出ない）
   //   lock: true を足すと、中身を開く前にスマホの指紋・顔・暗証番号で確かめる（給料明細と、書類を一覧で出すボタンで効く）
   tiles: [
     { icon: "🪪", label: "資格証", view: "shikaku" },
     { icon: "💴", label: "給料明細", view: "meisai", lock: true },
-    { icon: "📝", label: "月報", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
-    { icon: "✏️", label: "月報を書く", sub: "試作", view: "geppo", trial: true },
+    { icon: "✏️", label: "月報を書く", sub: "スマホで入力", view: "geppo" },
+    { icon: "📝", label: "月報", sub: "Excelで開く", personal: { folder: "月報", match: ["出勤簿", "勤退表"] } },
     { icon: "🌴", label: "有給", view: "yukyu" },
     { icon: "🗓️", label: "会社カレンダー", sharedDoc: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/00_会社共通マスター/01_社内規定・マニュアル", match: ["会社カレンダー"] } },
     { icon: "📆", label: "自分の予定", view: "calendar" },
