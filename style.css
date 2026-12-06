@@ -368,7 +368,8 @@ main[hidden] { display: none; }
 .mn-table th, .mn-table td { padding: 0; }
 .mn-corner, .mn-name { position: sticky; left: 0; z-index: 1; width: 54px; min-width: 54px; background: var(--bg); }
 .mn-name { padding: 0 4px 0 6px; text-align: left; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; }
-.mn-table tr.me .mn-name { color: var(--accent); }
+.mn-table tr.me .mn-name { background: var(--accent); color: var(--bg); border-radius: 6px 0 0 6px; }
+.mn-table tr.me .mn-c { border-top: 2px solid var(--accent); border-bottom: 2px solid var(--accent); border-radius: 0; }
 .mn-d { width: 46px; min-width: 46px; height: 42px; border-radius: 8px; background: var(--panel); font-weight: 400; }
 .mn-d span { display: block; line-height: 1.2; }
 .mn-n { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -396,7 +397,7 @@ main[hidden] { display: none; }
   .mn-c.paid { background: #1d4a2c; color: #d3f5dc; }
   .mn-c.swap { background: #5a3d0d; color: #ffe6bd; }
   .mn-c.off { background: #333a45; color: #e2e6ec; }
-  .mn-table tr.me .mn-c.work { background: #1c3558; }
+  .mn-table tr.me .mn-c.work { background: #23477a; }
 }
 .mn-group { margin-top: 12px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 .mn-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
