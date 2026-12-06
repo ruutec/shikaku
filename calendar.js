@@ -35,7 +35,8 @@ function calParse(values, person) {
   const count = {};
   for (const r of rows) count[parts(r)[0]] = (count[parts(r)[0]] || 0) + 1;
   const short = (r) => (count[parts(r)[0]] > 1 && parts(r)[1] ? parts(r)[1] : parts(r)[0]);
-  const all = { names: rows.map(short), own: rows.indexOf(own), days: {} };
+  // rows はシフト表の行の番号、full は氏名（空白なし）。みんなの予定から書く時に、行がずれていないかを確かめるのに使う
+  const all = { names: rows.map(short), own: rows.indexOf(own), days: {}, rows: rows.map((r) => r + 2), full: rows.map((r) => shucchoTrim(values[r][2])) };
   for (let d = 1; d <= 31; d++) {
     const i = 8 + d;
     if (Number(values[6][i]) !== d) continue;
@@ -66,6 +67,23 @@ async function calLoad(source, y, m) {
     shucchoShiftSites(values, cal.clients);
     cal.months[`${y}-${m}`] = { days: p.days, found: p.found, all: p.all };
   } else cal.months[`${y}-${m}`] = { days: {}, found: p.found, none: true };
+  const keep = Object.keys(cal.months).slice(-6);
+  await store.put('meta', { months: Object.fromEntries(keep.map((k) => [k, cal.months[k]])), sites: shuccho.sites }, 'calendar');
+}
+
+// みんなの予定から1マス書いた後：読み直さずに、持っている月の分を書きかえる（自分の行なら「自分の予定」の分も）
+async function calPatch(y, m, i, d, code, memo) {
+  const data = cal.months[`${y}-${m}`];
+  if (!data || !data.all || !data.all.days[d]) return;
+  const all = data.all;
+  all.days[d][i] = memo ? [code, memo] : code;
+  const own = data.days[d];
+  if (own && all.own >= 0) {
+    if (i === all.own) Object.assign(own, { code, memo });
+    own.mates = own.code && !CAL_KIND[own.code]
+      ? all.names.filter((_, k) => k !== all.own && [].concat(all.days[d][k] || '')[0] === own.code) : [];
+  }
+  cal.shown = '';
   const keep = Object.keys(cal.months).slice(-6);
   await store.put('meta', { months: Object.fromEntries(keep.map((k) => [k, cal.months[k]])), sites: shuccho.sites }, 'calendar');
 }

@@ -359,13 +359,55 @@ const graph = {
     return memo(`shift:${year || ''}-${month}`, 60000, async () => {
       let first = null;
       for (const f of (await this.shiftBooks()).slice(0, 2)) {
-        const r = await this.get(`/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')/range(address='A2:AO67')?$select=values`);
+        const sheet = `/drives/${f.parentReference.driveId}/items/${f.id}/workbook/worksheets('${encodeURIComponent(`${month}月`)}')`;
+        const r = await this.get(`${sheet}/range(address='A2:AO67')?$select=values`);
         if (!r) continue;
-        if (!year || Number(r.values[0][2]) === year) return r.values;
+        if (!year || Number(r.values[0][2]) === year) {
+          if (year) this.shiftAt[`${year}-${month}`] = sheet;
+          return r.values;
+        }
         first = first || r.values;
       }
       return first;
     });
+  },
+  shiftAt: {}, // '2026-12' → その月のシートの場所（書く時に使う）
+
+  // みんなの予定から書く時の選択肢：シフト表のマスのプルダウンと同じ一覧（BV40:BV67。現場の表示名と、公休・欠勤・有給・振替）
+  shiftChoices(month, year) {
+    return memo(`shiftChoices:${year}-${month}`, 300000, async () => {
+      await this.shiftMonth(month, year);
+      const sheet = this.shiftAt[`${year}-${month}`];
+      const r = sheet && await this.get(`${sheet}/range(address='BV40:BV67')?$select=values`);
+      if (!r) throw new Error('シフト表が見つかりません');
+      return r.values.map((v) => String(v[0] == null ? '' : v[0]).trim()).filter(Boolean);
+    });
+  },
+
+  // シフト表の1マス（略称の段と、その下のメモの段）を書く。cell: { row: 略称の段の行, day, full: その行の氏名, code, memo, was: { code, memo } }
+  // 書く前にその行を読み直して、行がずれていないか・ほかの人が先に変えていないかを確かめる
+  async shiftSave(month, year, cell) {
+    const values = await this.shiftMonth(month, year);
+    const sheet = this.shiftAt[`${year}-${month}`];
+    if (!sheet) throw new Error('シフト表が見つかりません');
+    const busy = 'シフト表がほかで使われていて書けません。少し待ってから、もう一度押してください';
+    const n = 9 + cell.day; // J列が1日
+    const col = (n > 26 ? String.fromCharCode(64 + Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26));
+    const now = await this.get(`${sheet}/range(address='C${cell.row}:AN${cell.row + 1}')?$select=values`);
+    if (!now) throw new Error('シフト表が読めませんでした');
+    if (shucchoTrim(now.values[0][0]) !== cell.full) throw new Error('シフト表の行が変わっています。画面を開き直してから、もう一度入れてください');
+    const cur = { code: shucchoTrim(now.values[0][n - 3]), memo: String(now.values[1][n - 3] || '').trim() };
+    if (cur.code !== cell.was.code || cur.memo !== cell.was.memo) throw Object.assign(new Error('changed'), { now: cur });
+    let res;
+    try {
+      res = await this.send('PATCH', `${sheet}/range(address='${col}${cell.row}:${col}${cell.row + 1}')`, JSON.stringify({ values: [[cell.code], [cell.memo]] }), 'application/json');
+    } catch (e) {
+      if (/Graph 423/.test(e.message)) throw new Error(busy);
+      throw e;
+    }
+    if (res.status === 409) throw new Error(busy);
+    // 1分のあいだ使い回す分も合わせておく
+    if (values && values[cell.row - 2]) { values[cell.row - 2][8 + cell.day] = cell.code; values[cell.row - 1][8 + cell.day] = cell.memo; }
   },
 
   // シフト表の DATA シートの「取引先短縮名・取引先名称」
@@ -519,6 +561,17 @@ const local = {
   async shiftMonth(month, year) {
     const res = await fetch(`_local/shift?month=${month}${year ? `&year=${year}` : ''}`);
     return res.ok ? res.json() : null;
+  },
+  // みんなの予定から書く（確認用：serve.py が _dev\保存テスト\シフト表 に上書きの分だけ持つ。本物のシフト表には書かない）
+  async shiftChoices(month, year) {
+    const res = await fetch(`_local/shift?month=${month}&year=${year}&part=choices`);
+    if (!res.ok) throw new Error('シフト表が見つかりません');
+    return (await res.json()).map((v) => String(v[0] == null ? '' : v[0]).trim()).filter(Boolean);
+  },
+  async shiftSave(month, year, cell) {
+    const res = await fetch(`_local/shift-save?month=${month}&year=${year}`, { method: 'POST', body: JSON.stringify(cell) });
+    if (res.status === 409) throw Object.assign(new Error('changed'), { now: await res.json() });
+    if (!res.ok) throw new Error(`保存 ${res.status}`);
   },
   // 現場フォルダ（確認用：同期フォルダをそのまま読む。id はドキュメントの一番上からの場所）
   async genbaMap() {
