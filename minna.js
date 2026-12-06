@@ -27,7 +27,9 @@ const mn = {
 // → OK なら「公休」＋〇（希望で取った休みの印。今までの書き方と同じ）か「有給」に変える。だめなら希望の字だけ消す
 const MN_WISH = /(公休|有給|休み)希望/;
 const mnWishOf = (memo) => (MN_WISH.exec(memo || '') || [''])[0];
-const mnFixed = (code, memo) => code === '公休' && /[〇○◯]/.test(memo || ''); // 希望で取った公休（動かさない）
+// 返事待ちなのは、上の段がまだ現場のままの希望だけ。Excel で上の段を 公休・有給 に書きかえたら、下の段に「希望」の字が残っていても返事済みとして扱う
+const mnPending = (code, memo) => (CAL_KIND[code] ? '' : mnWishOf(memo));
+const mnFixed = (code, memo) => code === '公休' && /[〇○◯]|希望/.test(memo || ''); // 希望で取った公休（動かさない）
 const mnCellOf = (all, i, d) => { const [code, memo] = [].concat((all.days[d] || [])[i] || ''); return { code, memo: memo || '' }; };
 const mnApprover = (all) => !!(mn.conf && all && all.own >= 0 && all.full && all.full[all.own] === mn.conf.approver);
 
@@ -54,7 +56,8 @@ function mnWishes() {
     const [y, m] = key.split('-').map(Number);
     for (const d of Object.keys(data.all.days).map(Number)) {
       data.all.names.forEach((name, i) => {
-        const word = mnWishOf(mnCellOf(data.all, i, d).memo);
+        const cur = mnCellOf(data.all, i, d);
+        const word = mnPending(cur.code, cur.memo);
         if (word) out.push({ y, m, d, i, name, word });
       });
     }
@@ -151,7 +154,7 @@ function mnAnswer(w, kind) {
   if (!kind && !confirm(`${w.name}さんの ${w.m}/${w.d} の「${w.word}」を、だめ（希望を消す）にします。よろしいですか？\n本人には知らせが行かないので、直接伝えてください。`)) return null;
   return mnRun(async () => {
     await mnPut(w.y, w.m, w.i, w.d, (cur) => {
-      if (!mnWishOf(cur.memo)) return null;
+      if (!mnPending(cur.code, cur.memo)) return null;
       if (kind === '公休') return { code: '公休', memo: '〇' };
       if (kind === '有給') return { code: '有給', memo: '' };
       return { code: cur.code, memo: cur.memo.replace(MN_WISH, '').trim() };
@@ -187,7 +190,7 @@ function mnWishBox(all) {
   if (all.own < 0 || !all.rows || new Date(mn.y, mn.m - 1, d) < new Date(t.y, t.m - 1, t.d)) return '';
   const cur = mnCellOf(all, all.own, d);
   const day = `${mn.m}/${d}（${CAL_WEEK[new Date(mn.y, mn.m - 1, d).getDay()]}）`;
-  const word = mnWishOf(cur.memo);
+  const word = mnPending(cur.code, cur.memo);
   if (word) {
     return el('div', { class: 'mn-wishbox on' }, el('p', {}, `${day}に「${word}」を出しています（返事待ち）`),
       el('button', { class: 'sc-link', onclick: () => { if (confirm(`${day}の希望を取り消します。よろしいですか？`)) mnWish(d, ''); } }, '希望を取り消す'));
@@ -384,7 +387,7 @@ function mnTable(all) {
       const [code, memo] = [].concat((all.days[d] || [])[i] || '');
       const kind = CAL_KIND[code] || (code ? 'work' : 'none');
       const editing = mn.edit && mn.edit.i === i && mn.edit.d === d;
-      const flag = mnWishOf(memo) ? ' wish' : mnFixed(code, memo) ? ' fixed' : '';
+      const flag = mnPending(code, memo) ? ' wish' : mnFixed(code, memo) ? ' fixed' : '';
       tr.append(el('td', { class: `mn-c ${kind}${flag}${mark(d)}${editing ? ' edit' : ''}`, onclick: () => (mn.write ? mnEdit(i, d) : pick(d)) },
         el('span', { class: 'mn-code' }, code || ''), memo ? el('small', {}, memo) : ''));
     }
