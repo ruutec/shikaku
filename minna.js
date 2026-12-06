@@ -137,7 +137,10 @@ async function mnSave() {
 function mnEditCard(all) {
   const e = mn.edit;
   const w = CAL_WEEK[new Date(mn.y, mn.m - 1, e.d).getDay()];
-  const card = el('div', { class: 'sc-box gp-card mn-edit' });
+  // 自分の行は青、ほかの人の行はオレンジの枠にして、だれの分を変えるのかを先に出す
+  const mine = e.i === all.own;
+  const card = el('div', { class: `sc-box gp-card mn-edit${mine ? '' : ' other'}` });
+  card.append(el('p', { class: 'mn-whose' }, mine ? '自分の予定' : `${all.names[e.i]}さんの予定を変えます（自分の分ではありません）`));
   card.append(el('div', { class: 'gp-date' }, `${all.names[e.i]}　${mn.m}/${e.d}（${w}）`));
   card.append(el('p', { class: 'gp-site' }, `今：${e.was.code || '空'}${e.was.memo ? `（${e.was.memo}）` : ''}`));
   if (mn.busy) { card.append(el('p', { class: 'gp-sub' }, '保存しています…')); return card; }
@@ -157,7 +160,7 @@ function mnEditCard(all) {
   card.append(el('label', { class: 'sc-field' }, el('span', { class: 'sc-label' }, 'メモ'), memo));
   card.append(el('div', { class: 'sc-actions' },
     el('button', { class: 'sc-preview', onclick: () => { mn.edit = null; mn.err = ''; renderMinna(); } }, 'やめる'),
-    el('button', { class: 'primary', onclick: mnSave }, e.code === e.was.code ? '保存' : `→ ${e.code || '空'} で保存`)));
+    el('button', { class: 'primary', onclick: mnSave }, `${mine ? '' : `${all.names[e.i]}さんの分　`}${e.code === e.was.code ? '保存' : `→ ${e.code || '空'} で保存`}`)));
   return card;
 }
 
