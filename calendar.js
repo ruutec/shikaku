@@ -9,7 +9,8 @@ const CAL_WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 const cal = {
   y: 0, m: 0, // 出している月
-  months: {}, // '2026-12' → { days: { 日: { code, memo, mates } }, found, none }
+  months: {}, // '2026-12' → { days: { 日: { code, memo, mates } }, found, none, all }
+  //   all は全員の分（みんなの予定用）：{ names: [短い名前], own: 自分の番号, days: { 日: [略称 か [略称, メモ]] } }
   clients: null, // DATA シートの 取引先短縮名 → 名称
   pick: 0, // 押して選んでいる日
   shown: '', // 今出している月（同じ月を作り直さないため）
@@ -29,21 +30,26 @@ function calParse(values, person) {
   for (let r = 10; r < 50 && r + 1 < values.length; r += 2) if (shucchoTrim(values[r][2])) rows.push(r);
   const own = rows.find((r) => shucchoTrim(values[r][2]) === person);
   const days = {};
-  if (own == null) return { year, month, days, found: false };
   // 一緒の人は姓で出す。同じ姓が何人もいる時は名で出す
   const parts = (r) => String(values[r][2]).trim().split(/[\s　]+/);
   const count = {};
   for (const r of rows) count[parts(r)[0]] = (count[parts(r)[0]] || 0) + 1;
   const short = (r) => (count[parts(r)[0]] > 1 && parts(r)[1] ? parts(r)[1] : parts(r)[0]);
+  const all = { names: rows.map(short), own: rows.indexOf(own), days: {} };
   for (let d = 1; d <= 31; d++) {
     const i = 8 + d;
     if (Number(values[6][i]) !== d) continue;
+    all.days[d] = rows.map((r) => {
+      const memo = String(values[r + 1][i] || '').trim();
+      return memo ? [shucchoTrim(values[r][i]), memo] : shucchoTrim(values[r][i]);
+    });
+    if (own == null) continue;
     const code = shucchoTrim(values[own][i]);
     const mates = code && !CAL_KIND[code]
       ? rows.filter((r) => r !== own && shucchoTrim(values[r][i]) === code).map(short) : [];
     days[d] = { code, memo: String(values[own + 1][i] || '').trim(), mates };
   }
-  return { year, month, days, found: true };
+  return { year, month, days, found: own != null, all };
 }
 
 async function calLoad(source, y, m) {
@@ -58,7 +64,7 @@ async function calLoad(source, y, m) {
   // シフト表は年度ごとの1冊なので、同じ「12月」でも年が違えば、その月の表は無い
   if (p.year === y) {
     shucchoShiftSites(values, cal.clients);
-    cal.months[`${y}-${m}`] = { days: p.days, found: p.found };
+    cal.months[`${y}-${m}`] = { days: p.days, found: p.found, all: p.all };
   } else cal.months[`${y}-${m}`] = { days: {}, found: p.found, none: true };
   const keep = Object.keys(cal.months).slice(-6);
   await store.put('meta', { months: Object.fromEntries(keep.map((k) => [k, cal.months[k]])), sites: shuccho.sites }, 'calendar');
@@ -75,6 +81,7 @@ async function syncCalendar(source) {
   const t = calToday();
   await calLoad(source, t.y, t.m);
   if (cal.shown) { cal.shown = ''; }
+  mn.shown = ''; // みんなの予定も出し直す
   if (genba.key === 'root') renderGenbaRoot(); // 今日の現場・現場名が分かったので出し直す
   applyView();
 }
