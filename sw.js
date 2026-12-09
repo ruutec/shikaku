@@ -1,8 +1,8 @@
 // アプリ本体（画面・スクリプト）を端末に置いて、電波がなくても開けるようにする。
 // 資格証の画像そのものは app.js が IndexedDB に保存する。
-const VERSION = 'shikaku-shell-v42';
+const VERSION = 'shikaku-shell-v43';
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'shuccho.js', 'calendar.js', 'genba.js', 'geppo.js', 'minna.js', 'config.js', 'manifest.webmanifest',
+  './', 'index.html', 'style.css', 'app.js', 'shuccho.js', 'calendar.js', 'genba.js', 'geppo.js', 'minna.js', 'kougu.js', 'config.js', 'manifest.webmanifest',
   'vendor/msal-browser.min.js', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];

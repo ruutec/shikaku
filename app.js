@@ -385,6 +385,43 @@ const graph = {
     });
   },
 
+  // 工具：一覧（kougu_list.py が台帳2冊から作る json。アプリは読むだけ）。無ければ null
+  kouguList() {
+    return memo('kouguList', 600000, async () => {
+      if (!CFG.kouguList) return null;
+      const b64 = btoa(unescape(encodeURIComponent(CFG.kouguList)))
+        .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+      const item = await this.get(`/shares/u!${b64}/driveItem`);
+      return item && item['@microsoft.graph.downloadUrl'] ? (await fetch(item['@microsoft.graph.downloadUrl'])).json() : null;
+    });
+  },
+
+  // 工具の持ち主（アプリが書く json）と、その版。版は、書く時に「読んだ後でほかの人が書いていないか」を確かめるのに使う
+  async kouguState() {
+    const b64 = btoa(unescape(encodeURIComponent(CFG.kouguState || '')))
+      .replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const item = await this.get(`/shares/u!${b64}/driveItem`);
+    if (!item || !item['@microsoft.graph.downloadUrl']) throw new Error('工具の持ち主が読めません');
+    const res = await fetch(item['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+    if (!res.ok) throw new Error(`工具の持ち主 ${res.status}`);
+    return { state: await res.json(), etag: item.eTag, at: `/drives/${item.parentReference.driveId}/items/${item.id}` };
+  },
+
+  // 持ち主の一覧をまるごと書く。読んだ時の版から変わっていたら（ほかの人が先に書いた）書かずに changed を投げる → 呼ぶ側が読み直してやり直す
+  async kouguPut(state, ver) {
+    if (sessionStorage.getItem('previewAs')) throw new Error('ほかの人の画面を表示中（確認用）は書けません');
+    const res = await fetch(`https://graph.microsoft.com/v1.0${ver.at}/content`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${await this.token(WRITE_SCOPES)}`, 'Content-Type': 'application/json', 'If-Match': ver.etag },
+      body: JSON.stringify(state, null, 1),
+    });
+    if (res.status === 401) throw new NeedLogin();
+    if (res.status === 403) throw new Error('保存する権限がありません。事務所に知らせてください');
+    if (res.status === 412 || res.status === 409) throw Object.assign(new Error('changed'), { changed: true });
+    if (res.status === 423) throw new Error('ほかで使われていて書けません。少し待ってから、もう一度押してください');
+    if (!res.ok) throw new Error(`Graph ${res.status}`);
+  },
+
   // ログインした人のアカウントから、決まった文面のメールを1通送る
   async sendMail(to, subject, text) {
     if (sessionStorage.getItem('previewAs')) throw new Error('ほかの人の画面を表示中（確認用）は送れません');
@@ -581,6 +618,23 @@ const local = {
   async shiftMonth(month, year) {
     const res = await fetch(`_local/shift?month=${month}${year ? `&year=${year}` : ''}`);
     return res.ok ? res.json() : null;
+  },
+  // 工具（確認用）：一覧は本物の json を読む。持ち主は serve.py が _dev\保存テスト\工具 の写しに書く（本物には書かない）
+  async kouguList() {
+    const at = decodeURI(CFG.kouguList || '').split('Shared Documents/').pop();
+    const cut = at.lastIndexOf('/');
+    const res = await fetch(`_local/file?root=doc&path=${encodeURIComponent(at.slice(0, cut))}&name=${encodeURIComponent(at.slice(cut + 1))}`);
+    return res.ok ? res.json() : null;
+  },
+  async kouguState() {
+    const res = await fetch('_local/kougu-state');
+    if (!res.ok) throw new Error(`工具の持ち主 ${res.status}`);
+    return res.json();
+  },
+  async kouguPut(state, ver) {
+    const res = await fetch('_local/kougu-save', { method: 'POST', body: JSON.stringify({ state, etag: ver.etag }) });
+    if (res.status === 412) throw Object.assign(new Error('changed'), { changed: true });
+    if (!res.ok) throw new Error(`保存 ${res.status}`);
   },
   // みんなの予定から書く（確認用：serve.py が _dev\保存テスト\シフト表 に上書きの分だけ持つ。本物のシフト表には書かない）
   async shiftChoices(month, year) {
@@ -817,7 +871,7 @@ let thumbUrls = [];
 // gate: ログインが済むまでホームも出さない／welcome: 資格証の画面に出す知らせ
 const ui = { view: 'home', person: '', welcome: null, gate: false };
 const APP_NAME = 'インテック';
-const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar', genba: 'genba', geppo: 'geppo', minna: 'minna' }; // 画面の名前 → 中身を入れる要素
+const VIEWS = { shikaku: 'list', meisai: 'meisai', yukyu: 'yukyu', shuccho: 'shuccho', calendar: 'calendar', genba: 'genba', geppo: 'geppo', minna: 'minna', kougu: 'kougu' }; // 画面の名前 → 中身を入れる要素
 
 function applyView() {
   const inner = ui.view !== 'home';
@@ -838,6 +892,7 @@ function applyView() {
   genbaApply();
   geppoApply();
   mnApply();
+  kgApply();
   const w = !!ui.welcome && !items.length && (ui.view === 'shikaku' || ui.gate);
   $('welcome').hidden = !w;
   if (w) {

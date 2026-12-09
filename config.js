@@ -6,7 +6,7 @@ window.APP_CONFIG = {
   tenantId: "a8ab9552-0568-4c7e-a442-5493f15e3f4e",
   // ホーム画面に並べるボタン。上から順に並ぶ。足すときは1行足して deploy.py
   //   外へ飛ぶだけ    … { icon: "絵文字", label: "名前", url: "https://…" }
-  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho・calendar・genba・geppo・minna）
+  //   アプリの中の画面 … { icon: "絵文字", label: "名前", view: "画面の名前" }（画面は app.js と shuccho.js に作る。今は shikaku・meisai・yukyu・shuccho・calendar・genba・geppo・minna・kougu）
   //   「月報を書く」（geppo）は、個人フォルダの 月報 に出勤簿（xlsx）がある人にだけ出る
   //   給料明細のボタンは、その人の個人フォルダに明細がある時だけ出る
   //   個人フォルダのファイルを開く … { icon: "絵文字", label: "名前", personal: { folder: "フォルダ名", match: ["名前に含む語"] } }
@@ -37,7 +37,12 @@ window.APP_CONFIG = {
     { icon: "📅", label: "シフト", sub: "Excelで開く", shared: { folder: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/01_シフト表", match: ["シフト表"] } },
     { icon: "🩺", label: "健康診断", docs: { folder: "健康診断" }, lock: true },
     { icon: "📘", label: "ハンドブック", url: "https://intec.link/handbook/" },
+    // 工具・計測器の「だれが持っているか」（2026-12-09 試験運用）
+    { icon: "🧰", label: "工具", sub: "試験運用中", view: "kougu" },
   ],
+  // 工具：一覧（kougu_list.py が台帳2冊から作る。アプリは読むだけ）と、持ち主（アプリが書く）
+  kouguList: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/05_アプリ用データ/工具一覧.json",
+  kouguState: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/05_アプリ用データ/工具の持ち主.json",
   // 個人フォルダ（この下に 番号_氏名 が並ぶ）。給料明細は、その中の meisaiFolder を読む
   personalUrl: "https://inteclink.sharepoint.com/sites/msteams_620f23/Shared Documents/04_社員ポータル/03_個人フォルダ",
   meisaiFolder: "給料明細",
