@@ -71,11 +71,32 @@ function gpStatus(y, m, d) {
   if (r.kind) return 'rest';
   if (gpHalf(r.s1, r.e1) || gpHalf(r.s2, r.e2)) return 'half';
   if (gpFull(r.s1, r.e1) || gpFull(r.s2, r.e2)) return 'done';
-  const t = calToday();
-  if (new Date(y, m - 1, d) > new Date(t.y, t.m - 1, t.d)) return 'future';
+  // 休みは先の日でもシフト表の今の予定で出す（出勤簿の休みは週1回の写しなので、シフトを変えた後は古いことがある）
   const code = gpPlan(y, m, d).code;
   if (CAL_KIND[code]) return 'rest';
+  if (gpFuture(y, m, d)) return 'future';
   return code ? 'todo' : 'none';
+}
+
+function gpFuture(y, m, d) {
+  const t = calToday();
+  return new Date(y, m - 1, d) > new Date(t.y, t.m - 1, t.d);
+}
+
+// その日の現場名と受注先。シフト表が読めていれば、シフト表の今の予定を先に出す
+// （出勤簿の現場名は週1回の写し。次の月報修正でシフト表の内容に書き直される）。
+// シフト表が休み・空欄なのに時間が入っている日と、シフト表が読めない時は、出勤簿の現場名を出す
+function gpWhere(y, m, d) {
+  const r = gpGet(y, m, d);
+  const plan = gpPlan(y, m, d);
+  const month = cal.months[`${y}-${m}`];
+  if (!month || month.none || !month.found) return { where: r.site, client: r.client };
+  if (plan.code && !CAL_KIND[plan.code]) {
+    const site = shuccho.sites[plan.code];
+    return { where: (site && site.subject) || plan.code, client: (site && site.client) || '' };
+  }
+  const entered = r.s1 != null || r.e1 != null || r.s2 != null || r.e2 != null;
+  return entered ? { where: r.site, client: r.client } : { where: '', client: '' };
 }
 
 function gpSpan(s, e, o) {
@@ -252,12 +273,10 @@ function gpCard() {
   const r = gpGet(y, m, d);
   const plan = gpPlan(y, m, d);
   const st = gpStatus(y, m, d);
-  const site = shuccho.sites[plan.code];
   const card = el('div', { class: 'sc-box gp-card' });
   card.append(el('div', { class: 'gp-date' }, `${m}/${d}（${CAL_WEEK[new Date(y, m - 1, d).getDay()]}）`,
     y === t.y && m === t.m && d === t.d && el('span', { class: 'gp-badge' }, '今日')));
-  const where = r.site || (site && site.subject) || (CAL_KIND[plan.code] ? '' : plan.code);
-  const client = r.client || (site && site.client) || '';
+  const { where, client } = gpWhere(y, m, d);
   if (st !== 'rest' || gp.form) card.append(el('p', { class: 'gp-site' }, where ? (client ? `${where}（${client}）` : where) : 'シフト表に予定がありません'));
   if (gp.busy) { card.append(el('p', { class: 'gp-sub' }, '保存しています…')); return card; }
   if (gp.err) card.append(el('p', { class: 'sc-err gp-err' }, gp.err));
@@ -268,7 +287,7 @@ function gpCard() {
     card.append(el('p', { class: 'gp-sub' }, 'まだ先の日です。'));
   } else if (st === 'rest') {
     card.append(el('p', { class: 'gp-done' }, r.kind || plan.code), el('p', { class: 'gp-sub' }, 'シフト表から入っています。入力はいりません。'));
-    card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '出勤した時は、ここから時間を入れる'));
+    if (!gpFuture(y, m, d)) card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '出勤した時は、ここから時間を入れる'));
   } else if (st === 'done') {
     card.append(el('p', { class: 'gp-done' }, `✓ ${gpText(r)}`), el('p', { class: 'gp-sub' }, `実働 ${gpHourText(gpHours(r))}${r.note ? `　備考：${r.note}` : ''}`));
     card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '直す'));
@@ -323,7 +342,7 @@ function renderGeppo() {
     const state = x.st === 'done' ? `${gpText(x.r)}　${Math.round(gpHours(x.r) * 100) / 100}h`
       : x.st === 'rest' ? (x.r.kind || x.plan.code)
         : x.st === 'todo' ? (isToday(x.d) ? '今日' : 'まだ') : x.st === 'half' ? '片方だけ' : '';
-    const where = x.st === 'rest' ? '' : (x.r.site || (shuccho.sites[x.plan.code] || {}).subject || x.plan.code);
+    const where = x.st === 'rest' ? '' : gpWhere(gp.y, gp.m, x.d).where;
     list.append(el('button', {
       class: `gp-line ${x.st} w${x.w}${isToday(x.d) ? ' today' : ''}${gp.pick === x.d ? ' pick' : ''}`,
       onclick: () => gpPick(x.d),
