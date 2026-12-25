@@ -66,16 +66,49 @@ const gpFull = (s, e) => s != null && e != null;
 const gpHalf = (s, e) => (s != null) !== (e != null);
 
 // rest＝休み／done＝入力済み／half＝始か終の片方だけ／todo＝出勤の予定なのにまだ／future＝先の日／none＝予定も入力も無い
+// シフト表が常に正（るー・2026-12-25）。出勤簿の休みと現場名は週1回の写しなので、食い違ったらシフト表の今の予定で出す。
+// 月報修正ソフト（update_dropdown.py の write_holiday）も同じ決まりで出勤簿を書き直す：
+//   シフト表が休み → 時間が入っていても休み（入っていた時間は次の更新で消える）。夜から始めて0時を越える仕事を書いた日だけは別
+//   シフト表が出勤 → 出勤簿に休みが入っていても出勤。夜勤明け（前の日に越✔・シフト表が夜の現場）の公休だけは別
 function gpStatus(y, m, d) {
   const r = gpGet(y, m, d);
-  if (r.kind) return 'rest';
+  const shift = gpShift(y, m, d);
+  if (shift === 'rest' && !gpNightStart(r)) return 'rest';
+  if (r.kind && !(shift === 'work' && !gpAfterNight(y, m, d))) return 'rest';
   if (gpHalf(r.s1, r.e1) || gpHalf(r.s2, r.e2)) return 'half';
   if (gpFull(r.s1, r.e1) || gpFull(r.s2, r.e2)) return 'done';
-  // 休みは先の日でもシフト表の今の予定で出す（出勤簿の休みは週1回の写しなので、シフトを変えた後は古いことがある）
-  const code = gpPlan(y, m, d).code;
-  if (CAL_KIND[code]) return 'rest';
   if (gpFuture(y, m, d)) return 'future';
-  return code ? 'todo' : 'none';
+  return gpPlan(y, m, d).code ? 'todo' : 'none';
+}
+
+// シフト表のその日：rest＝休み／night＝夜の現場（略称かメモに「夜」）／work＝出勤／''＝空欄か、シフト表が読めていない
+function gpShift(y, m, d) {
+  const month = cal.months[`${y}-${m}`];
+  const plan = gpPlan(y, m, d);
+  if (!month || month.none || !month.found || !plan.code) return '';
+  if (CAL_KIND[plan.code]) return 'rest';
+  return `${plan.code}${plan.memo}`.includes('夜') ? 'night' : 'work';
+}
+
+// 夜から始めて0時を越える仕事（17時以降に始業・越✔）。シフト表は次の日のマスに入るので、始めた日がシフト表では休みのことがある
+function gpNightStart(r) {
+  return (r.s1 >= 17 && r.o1) || (r.s2 >= 17 && r.o2);
+}
+
+// 夜勤明け：前の日の勤務が0時を越えている（1日は前の月が見えないので、明けとして扱う）
+function gpAfterNight(y, m, d) {
+  if (d === 1) return true;
+  const prev = gpGet(y, m, d - 1);
+  return prev.o1 || prev.o2;
+}
+
+// 休みの日に出す名前（シフト表が休みならシフト表の区分、そうでなければ出勤簿の区分）
+function gpRestName(y, m, d) {
+  return gpShift(y, m, d) === 'rest' ? gpPlan(y, m, d).code : gpGet(y, m, d).kind;
+}
+
+function gpEntered(r) {
+  return r.s1 != null || r.e1 != null || r.s2 != null || r.e2 != null;
 }
 
 function gpFuture(y, m, d) {
@@ -95,8 +128,7 @@ function gpWhere(y, m, d) {
     const site = shuccho.sites[plan.code];
     return { where: (site && site.subject) || plan.code, client: (site && site.client) || '' };
   }
-  const entered = r.s1 != null || r.e1 != null || r.s2 != null || r.e2 != null;
-  return entered ? { where: r.site, client: r.client } : { where: '', client: '' };
+  return gpEntered(r) ? { where: r.site, client: r.client } : { where: '', client: '' };
 }
 
 function gpSpan(s, e, o) {
@@ -286,8 +318,10 @@ function gpCard() {
   if (st === 'future') {
     card.append(el('p', { class: 'gp-sub' }, 'まだ先の日です。'));
   } else if (st === 'rest') {
-    card.append(el('p', { class: 'gp-done' }, r.kind || plan.code), el('p', { class: 'gp-sub' }, 'シフト表から入っています。入力はいりません。'));
-    if (!gpFuture(y, m, d)) card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '出勤した時は、ここから時間を入れる'));
+    card.append(el('p', { class: 'gp-done' }, gpRestName(y, m, d)), el('p', { class: 'gp-sub' }, 'シフト表から入っています。入力はいりません。'));
+    if (gpEntered(r)) card.append(el('p', { class: 'gp-sub warn' }, `出勤簿に時間（${gpText(r) || '片方だけ'}）が入っていますが、シフト表が休みなので次の更新で消えます。`));
+    card.append(el('p', { class: 'gp-sub' }, '出勤する・した時は、先に「みんなの予定」でシフトを直してください。'));
+    if (!gpFuture(y, m, d)) card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '夜から始めて翌日にかかる仕事は、ここから時間を入れる'));
   } else if (st === 'done') {
     card.append(el('p', { class: 'gp-done' }, `✓ ${gpText(r)}`), el('p', { class: 'gp-sub' }, `実働 ${gpHourText(gpHours(r))}${r.note ? `　備考：${r.note}` : ''}`));
     card.append(el('button', { class: 'sc-link', onclick: () => gpOpenForm('time') }, '直す'));
@@ -340,7 +374,7 @@ function renderGeppo() {
   const list = el('div', { class: 'yk-rows gp-list' });
   for (const x of days) {
     const state = x.st === 'done' ? `${gpText(x.r)}　${Math.round(gpHours(x.r) * 100) / 100}h`
-      : x.st === 'rest' ? (x.r.kind || x.plan.code)
+      : x.st === 'rest' ? gpRestName(gp.y, gp.m, x.d)
         : x.st === 'todo' ? (isToday(x.d) ? '今日' : 'まだ') : x.st === 'half' ? '片方だけ' : '';
     const where = x.st === 'rest' ? '' : gpWhere(gp.y, gp.m, x.d).where;
     list.append(el('button', {
